@@ -543,6 +543,7 @@
         ['Rising support line', 'A straight line through two swing lows within the last 6 months: the most recent swing low and one of the three before it. The line must rise at least 0.10 ATR per session (at least 1 ATR over 10 sessions). If any session since the older low has closed more than 0.5 ATR below the line, the trend is treated as broken and there is no setup.'],
         ['Signal candle', 'The latest closed candle, looked for on each of the last 3 sessions. It is green (closes above its open), its low is above the most recent swing low (a higher low), its low is within 0.5 ATR of the line (it tested the line), and it comes 3 to 10 sessions after that swing low. The signal candle is the third touch of the line.'],
         ['No entry price', 'The setup is the candle itself. It stays a Signal for 3 sessions, and shows as Failed if a later session closes more than 0.5 ATR below the line. Failed and expired setups are hidden unless you choose to show them.'],
+        ['Fixed line', 'The first time a setup is seen its line, touches and signal candle are recorded and never redrawn. While it is live (3 sessions) no other candle on the same ticker and direction starts a second setup; later sessions only update its status and extend the chart. If the line breaks, a later candle on a different line can start a new setup.'],
         ['Volume badge', 'Volume on the signal candle as a multiple of the previous 20-session average, highlighted at 1.5x or more. Information only; it never removes a setup.']
       ]
     },
@@ -553,6 +554,7 @@
         ['Falling resistance line', 'A straight line through two swing highs within the last 6 months: the most recent swing high and one of the three before it. The line must fall at least 0.10 ATR per session (at least 1 ATR over 10 sessions). If any session since the older high has closed more than 0.5 ATR above the line, the trend is treated as broken and there is no setup.'],
         ['Signal candle', 'The latest closed candle, looked for on each of the last 3 sessions. It is red (closes below its open), its high is below the most recent swing high (a lower high), its high is within 0.5 ATR of the line (it tested the line), and it comes 3 to 10 sessions after that swing high. The signal candle is the third touch of the line.'],
         ['No entry price', 'The setup is the candle itself. It stays a Signal for 3 sessions, and shows as Failed if a later session closes more than 0.5 ATR above the line. Failed and expired setups are hidden unless you choose to show them.'],
+        ['Fixed line', 'The first time a setup is seen its line, touches and signal candle are recorded and never redrawn. While it is live (3 sessions) no other candle on the same ticker and direction starts a second setup; later sessions only update its status and extend the chart. If the line breaks, a later candle on a different line can start a new setup.'],
         ['Volume badge', 'Volume on the signal candle as a multiple of the previous 20-session average, highlighted at 1.5x or more. Information only; it never removes a setup.']
       ]
     }
@@ -665,6 +667,18 @@
     return parts.map(escapeHtml).join(' &middot; ')
   }
 
+  // Trend Scan order: newest signal candle first. Same day: live signals, then failed / expired, then A-Z.
+  function sortTrends(list) {
+    var rank = { signal: 0, failed: 1, expired: 2 }
+    return list.slice().sort(function (a, b) {
+      var da = (a.data && a.data.candle_date) || '', db = (b.data && b.data.candle_date) || ''
+      if (da !== db) return da < db ? 1 : -1
+      var ra = rank[a.status] === undefined ? 3 : rank[a.status], rb = rank[b.status] === undefined ? 3 : rank[b.status]
+      if (ra !== rb) return ra - rb
+      return a.ticker < b.ticker ? -1 : a.ticker > b.ticker ? 1 : 0
+    })
+  }
+
   function renderTrends(list, now) {
     return list.map(function (f, i) {
       var d = f.data || {}
@@ -705,7 +719,7 @@
     }
     return {
       status: statusLine(scan, tab, now, reported),
-      list: (tab === 'setup' ? rulesPanel(opts && opts.etfs) + toggle : tab === 'trend' ? trendRulesPanel() + toggle : '') + (list.length ? (tab === 'trend' ? renderTrends(list, now) : isSetupTab(tab) ? renderSetups(list, now) : renderFindings(list)) : '<div class="text-gray-500 py-6 text-center">' + escapeHtml(TABS[tab].emptyText) + '</div>')
+      list: (tab === 'setup' ? rulesPanel(opts && opts.etfs) + toggle : tab === 'trend' ? trendRulesPanel() + toggle : '') + (list.length ? (tab === 'trend' ? renderTrends(sortTrends(list), now) : isSetupTab(tab) ? renderSetups(list, now) : renderFindings(list)) : '<div class="text-gray-500 py-6 text-center">' + escapeHtml(TABS[tab].emptyText) + '</div>')
     }
   }
 
