@@ -51,9 +51,9 @@ routes.post('/api/companies', authMiddleware, async (c) => {
   
   const ticker = data.ticker.toUpperCase()
   
-    const result = await addCompanyToRoster(c.env, userId, ticker)
+    const result = await addCompanyToRoster(c.env, userId, ticker, { confirmReResearch: data.confirm_re_research === true })
   if (result && result.success) await markDiscoveryAdded(c.env, ticker)
-  return c.json(result.success ? result : { error: result.error }, result.status)
+  return c.json(result.success ? result : { error: result.error, code: (result as any).code, ticker: (result as any).ticker }, result.status)
 })
 
 routes.put('/api/companies/:id', authMiddleware, async (c) => {

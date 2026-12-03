@@ -1703,7 +1703,23 @@ function showCompanyForm(companyId = null) {
             // Remove loading row if it exists
             const loadingRow = document.getElementById('loading-company-row')
             if (loadingRow) loadingRow.remove()
-            
+
+            // Rob's account only: this ticker was researched before and its research deleted. The message lists what was
+            // kept; add it only if he says so, and research starts again.
+            const info = error.response && error.response.data
+            if (info && info.code === 'previously_researched') {
+                if (confirm(`${info.error}\n\nAdd it to your roster and research it again?`)) {
+                    try {
+                        const retry = await api.post('/api/companies', { ticker: info.ticker, confirm_re_research: true })
+                        loadCompanies()
+                        showNotification(`${retry.data.company_name || info.ticker} added; research will start again.`, 'success')
+                    } catch (retryError) {
+                        alert((retryError.response && retryError.response.data && retryError.response.data.error) || 'Operation failed')
+                    }
+                }
+                return
+            }
+
             alert(error.response?.data?.error || 'Operation failed')
             // Restore button state
             saveBtn.disabled = false

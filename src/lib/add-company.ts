@@ -1,6 +1,7 @@
 import { fetchYahooFinanceData } from './company-data'
+import { describeRemoved } from './removed-company'
 
-export async function addCompanyToRoster(env: any, userId: number, rawTicker: string) {
+export async function addCompanyToRoster(env: any, userId: number, rawTicker: string, opts: { confirmReResearch?: boolean } = {}) {
   const ticker = rawTicker.toUpperCase()
 
   // Check if company already exists for this user
@@ -13,6 +14,28 @@ export async function addCompanyToRoster(env: any, userId: number, rawTicker: st
     return {
       success: false, status: 409,
       error: `${existing.company_name || ticker} is already in your portfolio`,
+    }
+  }
+
+  // Rob's account only (the only one that starts research): a ticker whose research he deleted shows what was kept
+  // and needs his go-ahead first. Other accounts add as usual and never queue research.
+  let tombstone: any = null
+  if (userId === 1) {
+    try {
+      tombstone = await env.RESEARCH_DB.prepare('SELECT * FROM removed_companies WHERE symbol = ? AND re_added_at IS NULL').bind(ticker).first()
+    } catch (e) {
+      console.error('Removed-company lookup failed during company creation:', e)
+    }
+  }
+  if (tombstone) {
+    if (!opts.confirmReResearch) {
+      return { success: false, status: 409, code: 'previously_researched', ticker, error: describeRemoved(tombstone) }
+    }
+    if (!tombstone.local_purged_at) {
+      return {
+        success: false, status: 409, code: 'cleanup_pending', ticker,
+        error: `${ticker}'s old research files are still being cleaned off the research machine (it checks every 15 minutes). Try adding it again in a few minutes.`,
+      }
     }
   }
 
@@ -97,6 +120,14 @@ export async function addCompanyToRoster(env: any, userId: number, rawTicker: st
     researchAntiFragileScore,
     yahooData.next_earnings_date
   ).run()
+
+  if (tombstone) {
+    try {
+      await env.RESEARCH_DB.prepare('UPDATE removed_companies SET re_added_at = CURRENT_TIMESTAMP WHERE symbol = ?').bind(ticker).run()
+    } catch (e) {
+      console.error('Could not mark the removed company as re-added:', e)
+    }
+  }
 
   return {
     success: true, status: 201,
