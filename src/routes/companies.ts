@@ -1,6 +1,7 @@
 import { Hono } from 'hono'
 import { addCompanyToRoster } from '../lib/add-company'
 import { deleteCompanySafely } from '../lib/company-delete'
+import { purgeResearch, hasResearch } from '../lib/research-purge'
 import { refreshCompanyData, safeEqual } from '../lib/refresh-company-data'
 import { listPeTickers, storePeResults } from '../lib/pe-store'
 import { markDiscoveryAdded } from './discovery'
@@ -304,12 +305,34 @@ routes.post('/api/companies/:id/fetch-earnings', authMiddleware, async (c) => {
   }
 })
 
+// Used by the roster's Delete button: only Rob's account is offered "also delete all research", and only when research exists.
+routes.get('/api/companies/:id/research-status', authMiddleware, async (c) => {
+  const userId = c.get('userId')
+  if (userId !== 1) return c.json({ can_purge: false })
+  const company: any = await c.env.DB.prepare(`SELECT ticker FROM companies WHERE id = ? AND user_id = ?`).bind(c.req.param('id'), userId).first()
+  if (!company) return c.json({ can_purge: false })
+  return c.json({ can_purge: await hasResearch(c.env, String(company.ticker)), ticker: company.ticker })
+})
+
 routes.delete('/api/companies/:id', authMiddleware, async (c) => {
   const userId = c.get('userId')
   const companyId = c.req.param('id')
   
   // Never a bare DELETE: stock_holdings cascades from companies, which would erase positions, sells and dividends
+  // Rob's account only: ?purge_research=1 also deletes all research on the ticker (research is global, rosters are not touched)
+  const wantPurge = c.req.query('purge_research') === '1' && userId === 1
+  const before: any = wantPurge
+    ? await c.env.DB.prepare(`SELECT ticker FROM companies WHERE id = ? AND user_id = ?`).bind(companyId, userId).first()
+    : null
   const result = await deleteCompanySafely(c.env.DB, userId, companyId)
   if (!result.ok) return c.json({ error: result.error, open_positions: result.openPositions ?? 0, open_option_trades: result.openOptionTrades ?? 0 }, result.status)
-  return c.json({ success: true, detached_closed_positions: result.detached })
+  let researchPurged = false
+  if (wantPurge && before && before.ticker) {
+    try {
+      researchPurged = (await purgeResearch(c.env, String(before.ticker))).purged
+    } catch (e) {
+      console.error('Research purge failed (the company itself was removed):', e)
+    }
+  }
+  return c.json({ success: true, detached_closed_positions: result.detached, research_purged: researchPurged })
 })

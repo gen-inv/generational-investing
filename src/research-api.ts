@@ -719,6 +719,22 @@ researchApp.get('/:ticker/fcf-trend-events', researchAccessMiddleware, async (c)
   return c.json({ ticker: symbol, events: results.results })
 })
 
+// --- GET /removed-pending: tickers whose research Rob deleted on the website and whose files on the research
+// machine still need cleaning. POST /removed/:ticker/purged confirms the cleanup. SER8-only. ---
+researchApp.get('/removed-pending', researchAuthMiddleware, async (c) => {
+  const rows = await c.env.RESEARCH_DB.prepare(
+    'SELECT symbol, removed_at FROM removed_companies WHERE local_purged_at IS NULL AND re_added_at IS NULL ORDER BY removed_at'
+  ).all()
+  return c.json({ removed: rows.results })
+})
+
+researchApp.post('/removed/:ticker/purged', researchAuthMiddleware, async (c) => {
+  const symbol = c.req.param('ticker').toUpperCase()
+  if (!isValidTicker(symbol)) return c.json({ error: 'Invalid ticker' }, 400)
+  await c.env.RESEARCH_DB.prepare('UPDATE removed_companies SET local_purged_at = CURRENT_TIMESTAMP WHERE symbol = ?').bind(symbol).run()
+  return c.json({ ok: true, ticker: symbol })
+})
+
 // --- GET /api/research/:ticker — full picture for one company ---
 researchApp.get('/:ticker', researchAccessMiddleware, async (c) => {
   const db = c.env.RESEARCH_DB

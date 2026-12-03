@@ -1716,9 +1716,20 @@ function showCompanyForm(companyId = null) {
 
 async function deleteCompany(id) {
     if (!confirm('Are you sure you want to delete this company?')) return
-    
+
+    // Rob's account only: offer to delete ALL research on this ticker too (other accounts' rosters are never touched).
+    let purgeQuery = ''
     try {
-        await api.delete(`/api/companies/${id}`)
+        const st = await api.get(`/api/companies/${id}/research-status`)
+        if (st.data && st.data.can_purge && confirm(`Also permanently delete ALL research on ${st.data.ticker}?\n\nIts Quick-5 result and scores are remembered, and you will be warned if you add it again later.`)) {
+            purgeQuery = '?purge_research=1'
+        }
+    } catch (statusError) {
+        console.warn('Could not check research status:', statusError.message)
+    }
+
+    try {
+        await api.delete(`/api/companies/${id}${purgeQuery}`)
         loadCompanies()
     } catch (error) {
         alert((error.response && error.response.data && error.response.data.error) || 'Delete failed')
