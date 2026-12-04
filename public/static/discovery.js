@@ -2,7 +2,7 @@
 // Everything shown comes from an AI agent, so every value is escaped before it touches the page.
 (function (root) {
   var TABS = {
-    guru: { label: 'Guru purchases', emptyText: 'No guru purchases have been reported yet. The scan runs weekly and only reports companies that pass the Quick-5.', every: 7 },
+    guru: { label: 'Guru purchases', emptyText: 'No guru purchases have been reported yet. The scan runs weekly and only reports companies that pass the Quick-5, plus any guru purchase of a company you hold.', every: 7 },
     maturing: { label: "Gov't contracts", emptyText: "No government-contract candidates have been reported yet.", every: 7 },
     setup: { label: 'Reversal Scan', emptyText: 'No trade setups right now. The screen runs each weekday morning; a confirmed setup stays listed for two more sessions.', every: 2, unit: 'setups' },
     trend: { label: 'Trend Scan', emptyText: 'No trend setups right now. The scan runs each weekday morning on daily bars; a setup stays listed for three sessions after its signal candle.', every: 2, unit: 'setups' }
@@ -114,10 +114,11 @@
   function renderFindings(findings) {
     return findings.map(function (f, i) {
       var tier = f.tier ? '<span class="ml-2 px-2 py-0.5 rounded bg-brand-teal text-white text-xs">' + escapeHtml(f.tier) + '</span>' : ''
+      var held = f.data && f.data.current_holding === true ? '<span data-current-holding="1" class="ml-2 px-2 py-0.5 rounded bg-blue-600 text-white text-xs font-semibold">CURRENT HOLDING</span>' : ''
       return '<div class="border-b border-gray-200">' +
         '<button type="button" data-discovery-row="' + i + '" class="w-full text-left py-3 hover:bg-gray-50 flex items-start gap-3">' +
         '<span class="font-bold w-20 shrink-0">' + escapeHtml(f.ticker) + '</span>' +
-        '<span class="flex-1"><span class="text-gray-800">' + escapeHtml(f.headline) + '</span>' + tier + statusBadge(f.status) +
+        '<span class="flex-1"><span class="text-gray-800">' + escapeHtml(f.headline) + '</span>' + tier + held + statusBadge(f.status) +
         (f.company_name ? '<div class="text-xs text-gray-500">' + escapeHtml(f.company_name) + '</div>' : '') + '</span>' +
         '<span class="text-sm text-gray-500 shrink-0">' + escapeHtml(fmtDate(f.found_at)) + '</span></button>' +
         '<div id="discovery-detail-' + i + '" class="hidden pb-3 pl-24">' + detailHtml(f) + '</div></div>'

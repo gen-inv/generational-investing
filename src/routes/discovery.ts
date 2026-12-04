@@ -109,6 +109,37 @@ routes.get('/roster', researchMachineMiddleware, async (c) => {
   return c.json({ tickers })
 })
 
+// The tickers Rob (user 1) holds right now: open stock positions and the underlyings of open option trades, with company names
+// (13F filings list names, not tickers). Read by the research machine's guru-holdings alert. Ingest token only: a site login is not enough.
+routes.get('/holdings', researchMachineMiddleware, async (c) => {
+  const db = c.env.DB
+  const kinds = new Map<string, Set<string>>()
+  const add = (rows: any[], kind: string) => {
+    for (const r of rows || []) {
+      const t = String(r.ticker || '').trim().toUpperCase()
+      if (!isValidTicker(t)) continue
+      if (!kinds.has(t)) kinds.set(t, new Set())
+      kinds.get(t)!.add(kind)
+    }
+  }
+  const stocks = await db.prepare('SELECT DISTINCT ticker FROM stock_holdings WHERE user_id = ? AND is_open = 1 AND total_shares > 0').bind(1).all()
+  const options = await db.prepare('SELECT DISTINCT ticker FROM option_trades WHERE user_id = ? AND is_open = 1').bind(1).all()
+  add(stocks.results as any[], 'stock')
+  add(options.results as any[], 'option')
+  const names = new Map<string, string>()
+  try {
+    const rows = await db.prepare('SELECT ticker, company_name FROM companies WHERE user_id = ?').bind(1).all()
+    for (const r of (rows.results || []) as any[]) {
+      const t = String(r.ticker || '').trim().toUpperCase()
+      if (t && r.company_name) names.set(t, String(r.company_name))
+    }
+  } catch {
+    // names are a convenience: the holdings still go out without them
+  }
+  const holdings = [...kinds.keys()].sort().map((t) => ({ ticker: t, name: names.get(t) ?? null, kinds: [...kinds.get(t)!].sort() }))
+  return c.json({ holdings })
+})
+
 // The ETFs the trade-setup scan covers besides the roster. Rob edits them on the Discovery page; the research machine reads them before every scan.
 // Reading: a site login or the ingest token. Changing: Rob's own site login only (the ingest token is not enough).
 const MAX_ETFS = 200
