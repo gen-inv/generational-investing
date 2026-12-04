@@ -111,15 +111,27 @@
     return h || '<div class="text-sm text-gray-500">No further details were recorded.</div>'
   }
 
+  // "Shares: 1,200 -> 1,500 (+300)" for a row the holdings alert posted (a new position starts at 0, a sold-out one ends at 0).
+  function sharesLine(f) {
+    var d = f && f.data
+    if (!d || d.current_holding !== true || d.prior_shares == null || d.shares == null) return ''
+    var a = Number(d.prior_shares), b = Number(d.shares)
+    if (!isFinite(a) || !isFinite(b)) return ''
+    var diff = b - a
+    return '<div data-shares-line class="text-xs text-gray-600">Shares: ' + a.toLocaleString('en-US') + ' &rarr; ' + b.toLocaleString('en-US') +
+      ' (' + (diff < 0 ? '-' : '+') + Math.abs(diff).toLocaleString('en-US') + ')</div>'
+  }
+
   function renderFindings(findings) {
     return findings.map(function (f, i) {
       var tier = f.tier ? '<span class="ml-2 px-2 py-0.5 rounded bg-brand-teal text-white text-xs">' + escapeHtml(f.tier) + '</span>' : ''
       var held = f.data && f.data.current_holding === true ? '<span data-current-holding="1" class="ml-2 px-2 py-0.5 rounded bg-blue-600 text-white text-xs font-semibold">CURRENT HOLDING</span>' : ''
-      return '<div class="border-b border-gray-200">' +
+      var sold = f.data && f.data.current_holding === true && f.data.activity === 'EXITED'
+      return '<div data-row-kind="' + (sold ? 'sold-out' : 'normal') + '" class="border-b border-gray-200' + (sold ? ' bg-red-100' : '') + '">' +
         '<button type="button" data-discovery-row="' + i + '" class="w-full text-left py-3 hover:bg-gray-50 flex items-start gap-3">' +
         '<span class="font-bold w-20 shrink-0">' + escapeHtml(f.ticker) + '</span>' +
         '<span class="flex-1"><span class="text-gray-800">' + escapeHtml(f.headline) + '</span>' + tier + held + statusBadge(f.status) +
-        (f.company_name ? '<div class="text-xs text-gray-500">' + escapeHtml(f.company_name) + '</div>' : '') + '</span>' +
+        (f.company_name ? '<div class="text-xs text-gray-500">' + escapeHtml(f.company_name) + '</div>' : '') + sharesLine(f) + '</span>' +
         '<span class="text-sm text-gray-500 shrink-0">' + escapeHtml(fmtDate(f.found_at)) + '</span></button>' +
         '<div id="discovery-detail-' + i + '" class="hidden pb-3 pl-24">' + detailHtml(f) + '</div></div>'
     }).join('')
