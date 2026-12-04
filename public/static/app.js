@@ -1591,12 +1591,10 @@ async function loadCompanies() {
     }
 }
 
-function showCompanyForm(companyId = null) {
-    const isEdit = companyId !== null
-    const title = isEdit ? 'Edit Company' : 'Add Company'
+function showCompanyForm() {
+    const title = 'Add Company'
     
-    // Simplified form for adding (ticker + scores only)
-    // Full form for editing
+    // Add form: ticker only; all company data is fetched in the background
     const formFields = `
         <div class="space-y-4">
             <div>
@@ -1647,58 +1645,42 @@ function showCompanyForm(companyId = null) {
             buy_price: formData.get('buy_price') || null
         }
         
-        // For editing, include all fields
-        if (isEdit) {
-            data.company_name = formData.get('company_name')
-            data.market_cap = formData.get('market_cap') || null
-            data.exchange = formData.get('exchange') || null
-            data.sector = formData.get('sector') || null
-            data.industry = formData.get('industry') || null
-            data.next_earnings_date = formData.get('next_earnings_date') || null
-        }
-        
         try {
-            if (isEdit) {
-                await api.put(`/api/companies/${companyId}`, data)
-                modal.remove()
-                loadCompanies()
-            } else {
-                // For new companies, show optimistic UI
-                modal.remove()
-                
-                // Add a temporary "loading" row immediately
-                const companiesTable = document.getElementById('companies-table')
-                const loadingRow = document.createElement('tr')
-                loadingRow.id = 'loading-company-row'
-                loadingRow.className = 'border-t hover:bg-gray-50 transition-colors animate-pulse'
-                loadingRow.innerHTML = `
-                    <td class="px-6 py-4 text-sm font-medium text-blue-600">
-                        ${data.ticker}
-                    </td>
-                    <td class="px-6 py-4 text-sm text-gray-500">
-                        <i class="fas fa-spinner fa-spin mr-2"></i>Fetching data...
-                    </td>
-                    <td class="px-6 py-4 text-sm text-gray-500">...</td>
-                    <td class="px-6 py-4 text-sm text-gray-500">...</td>
-                    <td class="px-6 py-4 text-center"></td>
-                    <td class="px-6 py-4 text-center text-sm text-gray-500">-</td>
-                    <td class="px-6 py-4 text-center text-sm text-gray-500">-</td>
-                    <td class="px-6 py-4 text-sm">
-                        <span class="text-gray-400">Processing...</span>
-                    </td>
-                `
-                companiesTable.appendChild(loadingRow)
-                
-                // Fetch from backend
-                const response = await api.post('/api/companies', data)
-                
-                // Remove loading row and reload with actual data
-                loadingRow.remove()
-                loadCompanies()
-                
-                // Show success notification
-                showNotification(`${response.data.company_name || data.ticker} added successfully!`, 'success')
-            }
+            // For new companies, show optimistic UI
+            modal.remove()
+            
+            // Add a temporary "loading" row immediately
+            const companiesTable = document.getElementById('companies-table')
+            const loadingRow = document.createElement('tr')
+            loadingRow.id = 'loading-company-row'
+            loadingRow.className = 'border-t hover:bg-gray-50 transition-colors animate-pulse'
+            loadingRow.innerHTML = `
+                <td class="px-6 py-4 text-sm font-medium text-blue-600">
+                    ${data.ticker}
+                </td>
+                <td class="px-6 py-4 text-sm text-gray-500">
+                    <i class="fas fa-spinner fa-spin mr-2"></i>Fetching data...
+                </td>
+                <td class="px-6 py-4 text-sm text-gray-500">...</td>
+                <td class="px-6 py-4 text-sm text-gray-500">...</td>
+                <td class="px-6 py-4 text-center"></td>
+                <td class="px-6 py-4 text-center text-sm text-gray-500">-</td>
+                <td class="px-6 py-4 text-center text-sm text-gray-500">-</td>
+                <td class="px-6 py-4 text-sm">
+                    <span class="text-gray-400">Processing...</span>
+                </td>
+            `
+            companiesTable.appendChild(loadingRow)
+            
+            // Fetch from backend
+            const response = await api.post('/api/companies', data)
+            
+            // Remove loading row and reload with actual data
+            loadingRow.remove()
+            loadCompanies()
+            
+            // Show success notification
+            showNotification(`${response.data.company_name || data.ticker} added successfully!`, 'success')
         } catch (error) {
             // Remove loading row if it exists
             const loadingRow = document.getElementById('loading-company-row')
