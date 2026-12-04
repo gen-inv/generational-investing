@@ -2,7 +2,7 @@
 // Everything shown comes from an AI agent, so every value is escaped before it touches the page.
 (function (root) {
   var TABS = {
-    guru: { label: 'Guru purchases', emptyText: 'No guru purchases have been reported yet. The scan runs weekly and only reports companies that pass the Quick-5, plus any guru purchase of a company you hold.', every: 7 },
+    guru: { label: 'Guru activity', emptyText: 'No guru purchases have been reported yet. The scan runs weekly and only reports companies that pass the Quick-5, plus any guru purchase of a company you hold.', every: 7 },
     maturing: { label: "Gov't contracts", emptyText: "No government-contract candidates have been reported yet.", every: 7 },
     setup: { label: 'Reversal Scan', emptyText: 'No trade setups right now. The screen runs each weekday morning; a confirmed setup stays listed for two more sessions.', every: 2, unit: 'setups' },
     trend: { label: 'Trend Scan', emptyText: 'No trend setups right now. The scan runs each weekday morning on daily bars; a setup stays listed for three sessions after its signal candle.', every: 2, unit: 'setups' }
@@ -706,10 +706,59 @@
     }).join('')
   }
 
+  // ---- Guru activity: three views of one scan type ---------------------------------------------------------------
+  // A row posted by the holdings alert carries data.current_holding. A sale (REDUCED / EXITED, or data.side = 'sell') goes to the Sells view,
+  // any other holding row to Purchases; everything else is a discovery finding.
+  var GURU_VIEWS = {
+    buys: { label: 'Current Holdings - Purchases', emptyText: 'No guru purchases of companies you hold have been reported yet. The holdings check runs about every 3 days.' },
+    sells: { label: 'Current Holdings - Sells', emptyText: 'No guru sales of companies you hold have been reported yet. The holdings check runs about every 3 days.' },
+    discovery: { label: 'Discovery', emptyText: TABS.guru.emptyText }
+  }
+
+  function guruSide(f) {
+    var d = f && f.data
+    if (!d || d.current_holding !== true) return 'discovery'
+    if (d.side === 'sell' || d.activity === 'REDUCED' || d.activity === 'EXITED') return 'sells'
+    return 'buys'
+  }
+
+  function holdingDate(f) { return String((f.data && f.data.filing_date) || f.found_at || '').slice(0, 10) }
+  function holdingGuru(f) { return String((f.data && f.data.guru) || f.headline || '') }
+
+  // Holdings order: ticker A-Z, then the newest filing first, then guru A-Z.
+  function sortHoldings(list) {
+    return list.slice().sort(function (a, b) {
+      var ta = String(a.ticker || ''), tb = String(b.ticker || '')
+      if (ta !== tb) return ta < tb ? -1 : 1
+      var da = holdingDate(a), db = holdingDate(b)
+      if (da !== db) return da < db ? 1 : -1
+      var ga = holdingGuru(a), gb = holdingGuru(b)
+      return ga < gb ? -1 : ga > gb ? 1 : 0
+    })
+  }
+
+  function guruViewBar(view, counts) {
+    return '<div class="flex flex-wrap gap-2 mb-4" data-guru-views>' + ['buys', 'sells', 'discovery'].map(function (k) {
+      var on = k === view
+      return '<button type="button" data-guru-view="' + k + '" class="px-3 py-1 rounded text-sm font-semibold ' +
+        (on ? 'bg-brand-teal text-white' : 'bg-white border border-gray-300 text-gray-700 hover:bg-gray-100') + '">' + GURU_VIEWS[k].label + ' (' + counts[k] + ')</button>'
+    }).join('') + '</div>'
+  }
+
   function render(state, tab, now, opts) {
     var scan = (state.scans || []).filter(function (s) { return s.scan_type === tab })[0]
     var list = (state.findings || []).filter(function (f) { return f.scan_type === tab })
     var reported = list
+    var guruBar = '', emptyText = TABS[tab].emptyText
+    if (tab === 'guru' && opts && GURU_VIEWS[opts.guruView]) {
+      var gv = opts.guruView
+      var counts = { buys: 0, sells: 0, discovery: 0 }
+      list.forEach(function (f) { counts[guruSide(f)]++ })
+      guruBar = guruViewBar(gv, counts)
+      list = list.filter(function (f) { return guruSide(f) === gv })
+      if (gv !== 'discovery') list = sortHoldings(list)
+      emptyText = GURU_VIEWS[gv].emptyText
+    }
     var toggle = ''
     if (isSetupTab(tab)) {
       var showPast = !!(opts && opts.showPast)
@@ -720,15 +769,15 @@
     }
     return {
       status: statusLine(scan, tab, now, reported),
-      list: (tab === 'setup' ? rulesPanel(opts && opts.etfs) + toggle : tab === 'trend' ? trendRulesPanel() + toggle : '') + (list.length ? (tab === 'trend' ? renderTrends(sortTrends(list), now) : isSetupTab(tab) ? renderSetups(list, now) : renderFindings(list)) : '<div class="text-gray-500 py-6 text-center">' + escapeHtml(TABS[tab].emptyText) + '</div>')
+      list: guruBar + (tab === 'setup' ? rulesPanel(opts && opts.etfs) + toggle : tab === 'trend' ? trendRulesPanel() + toggle : '') + (list.length ? (tab === 'trend' ? renderTrends(sortTrends(list), now) : isSetupTab(tab) ? renderSetups(list, now) : renderFindings(list)) : '<div class="text-gray-500 py-6 text-center">' + escapeHtml(emptyText) + '</div>')
     }
   }
 
-  var current = { tab: 'guru', showPast: false, etfs: null, data: { scans: [], findings: [] } }
+  var current = { tab: 'guru', guruView: 'buys', showPast: false, etfs: null, data: { scans: [], findings: [] } }
 
   function paint() {
     var doc = root.document
-    var out = render(current.data, current.tab, undefined, { showPast: current.showPast, etfs: current.etfs })
+    var out = render(current.data, current.tab, undefined, { showPast: current.showPast, etfs: current.etfs, guruView: current.guruView })
     doc.getElementById('discovery-status').innerHTML = out.status
     var list = doc.getElementById('discovery-list')
     list.innerHTML = out.list
@@ -736,6 +785,9 @@
       b.addEventListener('click', function (e) { e.preventDefault(); rulesSwitch(list, b.getAttribute('data-rules-side')) })
     })
     bindUniverse(list)
+    list.querySelectorAll('[data-guru-view]').forEach(function (b) {
+      b.addEventListener('click', function () { current.guruView = b.getAttribute('data-guru-view'); paint() })
+    })
     list.querySelectorAll('[data-show-past]').forEach(function (b) {
       b.addEventListener('click', function () { current.showPast = !current.showPast; paint() })
     })
@@ -765,7 +817,7 @@
     if (!list) return
     list.innerHTML = '<div class="text-gray-500 py-6 text-center">Loading...</div>'
     try {
-      var res = await root.axios.get(base() + '/api/research/discovery')
+      var res = await root.axios.get(base() + '/api/research/discovery?limit=500')
       current.data = res.data || { scans: [], findings: [] }
       current.etfs = await fetchEtfs()
       paint()
