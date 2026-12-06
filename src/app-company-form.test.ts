@@ -19,7 +19,9 @@ describe('showCompanyForm is add-only', () => {
   })
   it('is never called with an id', () => {
     const front = readFileSync('src/routes/frontend.ts', 'utf8')
-    expect(front).toMatch(/showCompanyForm\(\)/)
+    expect(front).toMatch(/addForCurrentTab\(\)/)   // the Add button picks company or ETF
+    const tab = readFileSync('public/static/etf-tab.js', 'utf8')
+    expect(tab).toMatch(/showCompanyForm\(\)/); expect(tab).not.toMatch(/showCompanyForm\(\s*[^)\s]/)
     expect(front).not.toMatch(/showCompanyForm\(\s*[^)\s]/)
   })
 })

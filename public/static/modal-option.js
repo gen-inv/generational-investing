@@ -63,7 +63,7 @@ async function showOptionForm(optionId = null) {
           <h4 class="text-sm font-bold text-gray-800 mb-3">Basic Information</h4>
           <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
             <div>
-              ${select('company_id', 'Company', `<option value="">Select company...</option>` + companies.map(c =>
+              ${select('company_id', 'Company', `<option value="">Select company...</option>` + companies.map((c, i) => (c.kind === 'etf' && (i === 0 || companies[i - 1].kind !== 'etf') ? '<option value="" disabled>----ETFs----</option>' : '') +
                 `<option value="${c.id}" data-buy-price="${c.buy_price || ''}">${K.esc(c.ticker)} - ${K.esc(c.company_name)}</option>`).join(''), 'id="option_company_select"')}
               <div id="option-buy-price-info" class="mt-1 text-xs hidden"><span class="text-gray-600">Target Buy Price: </span><span class="font-semibold text-brand-gold"></span></div>
             </div>
