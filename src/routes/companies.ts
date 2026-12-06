@@ -4,6 +4,7 @@ import { deleteCompanySafely } from '../lib/company-delete'
 import { purgeResearch, hasResearch } from '../lib/research-purge'
 import { refreshCompanyData, safeEqual } from '../lib/refresh-company-data'
 import { listPeTickers, storePeResults } from '../lib/pe-store'
+import { addEtfToRoster, refreshEtfData } from '../lib/etf-data'
 import { markDiscoveryAdded } from './discovery'
 import { authMiddleware } from '../lib/auth'
 import { scheduled } from '../scheduled'
@@ -19,7 +20,7 @@ routes.get('/api/companies', authMiddleware, async (c) => {
   const userId = c.get('userId')
   
   const companies = await c.env.DB.prepare(`
-    SELECT * FROM companies WHERE user_id = ? ORDER BY ticker ASC
+    SELECT * FROM companies WHERE user_id = ? ORDER BY CASE WHEN kind = 'etf' THEN 1 ELSE 0 END, ticker ASC
   `).bind(userId).all()
   
   return c.json({ companies: companies.results })
@@ -54,6 +55,16 @@ routes.post('/api/companies', authMiddleware, async (c) => {
     const result = await addCompanyToRoster(c.env, userId, ticker, { confirmReResearch: data.confirm_re_research === true })
   if (result && result.success) await markDiscoveryAdded(c.env, ticker)
   return c.json(result.success ? result : { error: result.error, code: (result as any).code, ticker: (result as any).ticker }, result.status)
+})
+
+routes.post('/api/etfs', authMiddleware, async (c) => {
+  const userId = c.get('userId')
+  const data: any = await c.req.json().catch(() => null)
+  if (!data || !data.ticker) return c.json({ error: 'Ticker is required' }, 400)
+  // An ETF is checked (it must be an ETF or an index, and average more than 500,000 shares a day) and saved with kind = 'etf'.
+  // It never starts research and never touches the Discovery "added" flags.
+  const result: any = await addEtfToRoster(c.env, userId, String(data.ticker))
+  return c.json(result.success ? result : { error: result.error }, result.status)
 })
 
 routes.put('/api/companies/:id', authMiddleware, async (c) => {
@@ -116,12 +127,14 @@ routes.post('/api/cron/refresh-company-data', async (c) => {
   }
   let etfTickers: string[] = []
   try {
-    const etfs = await env.RESEARCH_DB.prepare('SELECT ticker FROM setup_etfs').all()
+    const etfs = await env.DB.prepare("SELECT ticker FROM companies WHERE kind = 'etf'").all()
     etfTickers = (etfs.results || []).map((r: any) => r.ticker)
   } catch (e) {
     // the ETF list is a convenience: if it cannot be read the refresh still runs
   }
   const summary = await refreshCompanyData({ db: env.DB, fetchFn: fetch, rapidApiKey: env.RAPIDAPI_KEY || null, etfTickers })
+  // the ETFs get their average daily volume refreshed in the same nightly run (10 at a time); it never breaks the company refresh
+  try { await refreshEtfData({ db: env.DB, fetchFn: fetch }) } catch (e) { console.error('ETF volume refresh failed:', e) }
   return c.json(summary)
 })
 
@@ -136,7 +149,7 @@ routes.get('/api/cron/pe-history/companies', async (c) => {
   const env: any = c.env
   let etfTickers: string[] = []
   try {
-    const etfs = await env.RESEARCH_DB.prepare('SELECT ticker FROM setup_etfs').all()
+    const etfs = await env.DB.prepare("SELECT ticker FROM companies WHERE kind = 'etf'").all()
     etfTickers = (etfs.results || []).map((r: any) => r.ticker)
   } catch (e) {
     // the ETF list is a convenience: without it funds are still filtered by sector, exchange and the skip list

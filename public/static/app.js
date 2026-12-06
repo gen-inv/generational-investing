@@ -1463,7 +1463,9 @@ function sortCompanies(column) {
 
 async function loadCompanies() {
     try {
-        let companies = await fetchCompaniesWithResearch()
+        const allRows = await fetchCompaniesWithResearch()
+        let companies = (allRows || []).filter(c => c.kind !== 'etf')
+        if (window.EtfTab) window.EtfTab.update((allRows || []).filter(c => c.kind === 'etf'))
         showRefreshNote(companies)
         
         const table = document.getElementById('companies-table')

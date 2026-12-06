@@ -279,7 +279,7 @@ routes.get('/', (c) => {
                                 <i class="fas fa-chart-line mr-2"></i>Dashboard
                             </a>
                             <a href="#" onclick="showSection('companies')" class="nav-link" data-section="companies">
-                                <i class="fas fa-building mr-2"></i>Companies
+                                <i class="fas fa-building mr-2"></i>Companies/ETFs
                             </a>
                             <a href="#" onclick="showSection('accounts')" class="nav-link" data-section="accounts">
                                 <i class="fas fa-wallet mr-2"></i>Accounts
@@ -384,7 +384,13 @@ routes.get('/', (c) => {
                     <!-- Companies Section -->
                     <div id="companies-section" class="section hidden">
                         <div class="flex justify-between items-center mb-6">
-                            <h2 class="text-3xl font-bold text-brand-teal">Company Roster</h2>
+                            <div>
+                                <h2 class="text-3xl font-bold text-brand-teal">Companies/ETFs</h2>
+                                <div class="mt-3 flex gap-2">
+                                    <button type="button" data-companies-tab="companies" onclick="setCompaniesTab('companies')" class="px-4 py-2 rounded font-semibold text-sm">Companies</button>
+                                    <button type="button" data-companies-tab="etfs" onclick="setCompaniesTab('etfs')" class="px-4 py-2 rounded font-semibold text-sm">ETFs</button>
+                                </div>
+                            </div>
                             <div class="flex items-center gap-3">
                                 <span id="companies-filter-count" class="text-sm text-gray-500"></span>
                                 <select id="companies-filter" onchange="setCompaniesFilter(this.value)" class="border border-gray-300 rounded px-3 py-2 text-sm bg-white" title="Filter the roster">
@@ -392,8 +398,8 @@ routes.get('/', (c) => {
                                     <option value="scored">Scored</option>
                                     <option value="wonderful">Wonderful</option>
                                 </select>
-                                <button onclick="showCompanyForm()" class="btn-primary">
-                                    <i class="fas fa-plus mr-2"></i>Add Company
+                                <button id="companies-add-btn" onclick="addForCurrentTab()" class="btn-primary">
+                                    <i class="fas fa-plus mr-2"></i><span id="companies-add-label">Add Company</span>
                                 </button>
                             </div>
                         </div>
@@ -3306,6 +3312,7 @@ Transaction History[TAB]Data[TAB]2025-01-24[TAB]U***13773[TAB]NVDA 07FEB25 138 P
         <script src="/static/modal-position.js"></script>
         <script src="/static/modal-sell-edit.js"></script>
         <script src="/static/research-merge.js"></script>
+        <script src="/static/etf-tab.js"></script>
         <script src="/static/discovery.js"></script>
         <script src="/static/menu-settings.js"></script>
         <script src="/static/app.js"></script>
