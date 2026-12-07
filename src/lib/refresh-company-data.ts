@@ -69,11 +69,7 @@ function rawNumber(v: any): number | null {
   return null
 }
 
-function addThreeMonths(d: Date): Date {
-  const e = new Date(d.getTime())
-  e.setUTCMonth(e.getUTCMonth() + 3)
-  return e
-}
+import { pickEarningsDate } from './earnings-date'
 
 // Reads market cap and the next earnings date out of a FinanceBird summary response
 export function parseSummary(json: any, today: string): { marketCap: number | null; earningsDate: string | null; estimated: boolean } {
@@ -81,14 +77,8 @@ export function parseSummary(json: any, today: string): { marketCap: number | nu
   if (!r) return { marketCap: null, earningsDate: null, estimated: false }
   const cap = rawNumber(r.marketCap)
   const marketCap = cap && cap > 0 ? cap : null
-  const ts = rawNumber(r.earningsTimestampEnd) || rawNumber(r.earningsTimestampStart) || rawNumber(r.earningsTimestamp)
-  if (!ts) return { marketCap, earningsDate: null, estimated: false }
-  const d = new Date(ts * 1000)
-  const iso = d.toISOString().slice(0, 10)
-  if (iso >= today) return { marketCap, earningsDate: iso, estimated: false }
-  // the provider only knows the last report: assume the next one is a quarter later
-  const est = addThreeMonths(d).toISOString().slice(0, 10)
-  return { marketCap, earningsDate: est >= today ? est : null, estimated: est >= today }
+  const pick = pickEarningsDate(r, today)
+  return { marketCap, earningsDate: pick.date, estimated: pick.estimated }
 }
 
 async function yahooMarketCap(fetchFn: any, ticker: string): Promise<number | null> {

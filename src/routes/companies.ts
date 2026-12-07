@@ -5,6 +5,7 @@ import { purgeResearch, hasResearch } from '../lib/research-purge'
 import { refreshCompanyData, safeEqual } from '../lib/refresh-company-data'
 import { listPeTickers, storePeResults } from '../lib/pe-store'
 import { addEtfToRoster, refreshEtfData } from '../lib/etf-data'
+import { pickEarningsDate } from '../lib/earnings-date'
 import { markDiscoveryAdded } from './discovery'
 import { authMiddleware } from '../lib/auth'
 import { scheduled } from '../scheduled'
@@ -205,113 +206,47 @@ routes.post('/api/companies/:id/fetch-earnings', authMiddleware, async (c) => {
       })
     }
     
-    // Smart refresh: Check if refresh is needed
-    if (currentEarningsDate) {
-      const earningsDate = new Date(currentEarningsDate)
-      const today = new Date()
-      today.setHours(0, 0, 0, 0) // Reset time to compare dates only
-      
-      if (earningsDate > today) {
-        // Earnings date is in the future and still valid
-        console.log(`✅ Earnings date (${currentEarningsDate}) is still current. Skipping API call.`)
-        return c.json({ 
-          success: true, 
-          next_earnings_date: currentEarningsDate,
-          source: 'Cached',
-          is_estimated: false,
-          message: `✅ Earnings date is current: ${currentEarningsDate} (no API call needed)`
-        })
-      } else {
-        console.log(`⚠️ Earnings date (${currentEarningsDate}) has passed. Fetching new date...`)
-      }
-    }
-    
-    let nextEarningsDate = null
-    let source = 'FinanceBird'
-    let isEstimated = false
-    
-    // Use FinanceBird Summary endpoint (same as company creation)
+    // The button always asks the provider again: a date in the future is not trusted, because it may be a wrong or estimated one.
+    // The old date is kept if the provider has none; the answer says what changed and what the provider actually gave.
     const rapidApiKey = c.env.RAPIDAPI_KEY
-    
-    if (rapidApiKey) {
-      try {
-        console.log(`🔍 Fetching earnings for ${ticker} from FinanceBird...`)
-        
-        const summaryUrl = `https://financebird.p.rapidapi.com/quote/${ticker}/summary`
-        const response = await fetch(summaryUrl, {
-          headers: {
-            'X-RapidAPI-Key': rapidApiKey,
-            'X-RapidAPI-Host': 'financebird.p.rapidapi.com'
-          }
-        })
-        
-        console.log(`API Response status: ${response.status}`)
-        
-        if (response.ok) {
-          const data = await response.json()
-          console.log(`API Response data keys: ${Object.keys(data).join(', ')}`)
-          
-          const result = data.quoteResponse?.result?.[0]
-          
-          if (result) {
-            console.log(`Result keys: ${Object.keys(result).join(', ')}`)
-            
-            // Get next earnings date (prefer End, fallback to Start)
-            const earningsTs = result.earningsTimestampEnd?.raw || 
-                              result.earningsTimestampStart?.raw
-            
-            console.log(`earningsTimestampEnd: ${result.earningsTimestampEnd?.raw}, earningsTimestampStart: ${result.earningsTimestampStart?.raw}, earningsTimestamp: ${result.earningsTimestamp?.raw}`)
-            
-            if (earningsTs) {
-              const date = new Date(earningsTs * 1000)
-              nextEarningsDate = date.toISOString().split('T')[0]
-              console.log(`✅ FinanceBird Earnings: ${nextEarningsDate}`)
-            } else if (result.earningsTimestamp?.raw) {
-              // If no future earnings date, estimate from last earnings + 3 months
-              const lastEarnings = new Date(result.earningsTimestamp.raw * 1000)
-              const estimated = new Date(lastEarnings)
-              estimated.setMonth(estimated.getMonth() + 3)
-              nextEarningsDate = estimated.toISOString().split('T')[0]
-              isEstimated = true
-              console.log(`⚠️ FinanceBird Earnings (ESTIMATED): ${nextEarningsDate} (last: ${lastEarnings.toISOString().split('T')[0]} + 3 months)`)
-            } else {
-              console.log(`No earnings timestamps found in result`)
-            }
-          } else {
-            console.log(`Invalid response structure - quoteResponse.result not found`)
-          }
-        } else {
-          console.log(`API request failed with status: ${response.status}`)
-        }
-      } catch (e) {
-        console.log(`⚠️ FinanceBird API failed for ${ticker}`)
-      }
+    if (!rapidApiKey) return c.json({ error: 'The FinanceBird key is not configured' }, 500)
+    const source = 'FinanceBird'
+    const response = await fetch(`https://financebird.p.rapidapi.com/quote/${encodeURIComponent(String(ticker))}/summary`, {
+      headers: { 'X-RapidAPI-Key': rapidApiKey, 'X-RapidAPI-Host': 'financebird.p.rapidapi.com' }
+    })
+    if (!response.ok) return c.json({ error: `FinanceBird answered HTTP ${response.status}` }, 502)
+    const data: any = await response.json()
+    const result = data && data.quoteResponse && data.quoteResponse.result && data.quoteResponse.result[0]
+    if (!result) return c.json({ error: `FinanceBird returned no data for ${ticker}` }, 502)
+
+    const today = new Date().toISOString().slice(0, 10)
+    const pick = pickEarningsDate(result, today)
+    const gave = [pick.start && 'start ' + pick.start, pick.stamp && 'stamp ' + pick.stamp, pick.end && 'end ' + pick.end].filter(Boolean).join(', ')
+
+    if (!pick.date) {
+      return c.json({
+        success: true,
+        next_earnings_date: currentEarningsDate || null,
+        is_estimated: false,
+        source,
+        message: 'No upcoming earnings date from FinanceBird' + (gave ? ' (it gave: ' + gave + ')' : '') + '. The date on file was not changed.'
+      })
     }
-    
-    // Update the company record
+
     await DB.prepare(`
-      UPDATE companies 
-      SET next_earnings_date = ?, updated_at = CURRENT_TIMESTAMP
+      UPDATE companies
+      SET next_earnings_date = ?, earnings_estimated = ?, updated_at = CURRENT_TIMESTAMP
       WHERE id = ? AND user_id = ?
-    `).bind(nextEarningsDate, companyId, userId).run()
-    
-    // Return result
-    if (nextEarningsDate) {
-      const estimatedNote = isEstimated ? ' (ESTIMATED)' : ''
-      return c.json({ 
-        success: true, 
-        next_earnings_date: nextEarningsDate,
-        source: source,
-        is_estimated: isEstimated,
-        message: `✅ Earnings date updated: ${nextEarningsDate}${estimatedNote} (from ${source})`
-      })
-    } else {
-      return c.json({ 
-        success: true, 
-        next_earnings_date: null,
-        message: 'ℹ️ No earnings date available from FinanceBird. The company may not have scheduled earnings yet, or it may not be publicly traded on major exchanges.'
-      })
-    }
+    `).bind(pick.date, pick.estimated ? 1 : 0, companyId, userId).run()
+
+    const change = currentEarningsDate && currentEarningsDate !== pick.date ? `changed from ${currentEarningsDate} to ${pick.date}` : `is ${pick.date}`
+    return c.json({
+      success: true,
+      next_earnings_date: pick.date,
+      source,
+      is_estimated: pick.estimated,
+      message: `Earnings date ${change}${pick.estimated ? ' (ESTIMATED: the company has not confirmed a day yet)' : ''}. FinanceBird gave: ${gave}.`
+    })
   } catch (error) {
     console.error('Error in fetch-earnings endpoint:', error)
     return c.json({ error: 'Internal server error' }, 500)

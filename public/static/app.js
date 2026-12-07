@@ -1889,7 +1889,7 @@ async function fetchEarningsDate(companyId) {
         messageDiv.textContent = message
         fetchBtn.parentElement.appendChild(messageDiv)
         
-        setTimeout(() => messageDiv.remove(), 3000)
+        setTimeout(() => messageDiv.remove(), 9000)
         
         // Reload companies to reflect updated data
         loadCompanies()
