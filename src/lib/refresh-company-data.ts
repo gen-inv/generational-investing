@@ -43,8 +43,27 @@ export function earningsPassedOrMissing(r: RosterTicker, today: string): boolean
 }
 
 // An estimated date is checked again when its turn comes round, so a real announcement replaces it
+// Also, a date that is not flagged is rechecked once it is close: inside the next 30 days, when it was last checked more
+// than 7 days ago. Companies often announce the real day after an early estimate was saved, and a date that looked firm
+// (as MU's Dec 23 did, when the real day was Dec 17) must not stay wrong until the day passes.
+const RECHECK_WINDOW_DAYS = 30
+const RECHECK_AFTER_DAYS = 7
+
+function addDays(iso: string, n: number): string {
+  const d = new Date(iso + 'T00:00:00Z')
+  d.setUTCDate(d.getUTCDate() + n)
+  return d.toISOString().slice(0, 10)
+}
+
+export function earningsDueForRecheck(r: RosterTicker, today: string): boolean {
+  if (!r.next_earnings_date || r.next_earnings_date < today) return false
+  if (r.next_earnings_date > addDays(today, RECHECK_WINDOW_DAYS)) return false
+  const last = String((r as any).refreshed_at || '1970-01-01').slice(0, 10)
+  return last <= addDays(today, -RECHECK_AFTER_DAYS)
+}
+
 export function needsEarnings(r: RosterTicker, today: string): boolean {
-  return earningsPassedOrMissing(r, today) || r.earnings_estimated === 1
+  return earningsPassedOrMissing(r, today) || r.earnings_estimated === 1 || earningsDueForRecheck(r, today)
 }
 
 // Up to size companies: missing or passed earnings dates first, then whoever was refreshed longest ago
