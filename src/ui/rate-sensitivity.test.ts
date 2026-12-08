@@ -51,12 +51,12 @@ describe('rate sensitivity screen', () => {
   it('loads from the API, shows an error message when it fails, and the measure button reports what happened', async () => {
     const get = vi.fn().mockResolvedValueOnce({ data: data([row({})]) }).mockResolvedValueOnce({ data: data([row({})]) })
     const post = vi.fn().mockResolvedValue({ data: { checked: 2, ok: ['AAA'], failed: [{ ticker: 'ZZZ', error: 'no price history from Yahoo' }], remaining: 5 } })
-    w().axios = { get, post }
+    w().api = { get, post }
     await w().loadRateSensitivity(); expect(get).toHaveBeenCalledWith('/api/reports/rate-sensitivity'); expect(document.querySelector('[data-tile="AAA"]')).not.toBeNull()
     await w().measureRateBeta()
     expect(post).toHaveBeenCalledWith('/api/reports/rate-sensitivity/refresh', {})
     expect(document.querySelector('[data-rs-message]')!.textContent).toBe('Measured 1 of 2 stocks; could not measure ZZZ (no price history from Yahoo). 5 still waiting: click again.')
-    w().axios = { get: vi.fn().mockRejectedValue({ response: { data: { error: 'boom' } } }) }
+    w().api = { get: vi.fn().mockRejectedValue({ response: { data: { error: 'boom' } } }) }
     delete w().RateSensitivity; document.body.innerHTML = '<div id="rate-sensitivity-content"></div>'; new Function(src)()
     await w().loadRateSensitivity(); expect(document.body.textContent).toContain('could not be loaded: boom')
   })

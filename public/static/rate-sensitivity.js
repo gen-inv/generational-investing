@@ -11,6 +11,9 @@
     nodata: { bg: '#e5e7eb', fg: '#4b5563', label: 'No data' }
   }
 
+  // the page's logged-in client (app.js 'api'), the same one the other screens use
+  function http() { return typeof api !== 'undefined' ? api : root.api }
+
   function escapeHtml(v) {
     return String(v == null ? '' : v).replace(/[&<>"']/g, function (ch) {
       return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]
@@ -126,7 +129,7 @@
     var el = root.document && root.document.getElementById('rate-sensitivity-content')
     if (el && !state.data) el.innerHTML = '<div class="text-gray-500 p-4">Loading rate sensitivity...</div>'
     try {
-      var res = await root.axios.get('/api/reports/rate-sensitivity')
+      var res = await http().get('/api/reports/rate-sensitivity')
       state.data = res.data
       render(state.data)
     } catch (e) {
@@ -139,7 +142,7 @@
     state.busy = true; state.message = ''
     if (state.data) render(state.data)
     try {
-      var res = await root.axios.post('/api/reports/rate-sensitivity/refresh', {})
+      var res = await http().post('/api/reports/rate-sensitivity/refresh', {})
       var r = res.data || {}
       state.message = 'Measured ' + (r.ok ? r.ok.length : 0) + ' of ' + (r.checked || 0) + ' stocks' + (r.failed && r.failed.length ? '; could not measure ' + r.failed.map(function (f) { return f.ticker + ' (' + f.error + ')' }).join(', ') : '') + (r.remaining ? '. ' + r.remaining + ' still waiting: click again.' : '.')
     } catch (e) {
