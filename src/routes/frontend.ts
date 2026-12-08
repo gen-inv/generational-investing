@@ -1886,6 +1886,9 @@ Transaction History[TAB]Data[TAB]2025-01-24[TAB]U***13773[TAB]NVDA 07FEB25 138 P
                                 <button onclick="showReportTab('positions')" class="report-tab px-6 py-3 font-semibold text-gray-600 hover:text-brand-teal" data-tab="positions">
                                     <i class="fas fa-sitemap mr-2"></i>Position Analysis
                                 </button>
+                                <button onclick="showReportTab('rate-sensitivity')" class="report-tab px-6 py-3 font-semibold text-gray-600 hover:text-brand-teal" data-tab="rate-sensitivity">
+                                    <i class="fas fa-percent mr-2"></i>Rate sensitivity
+                                </button>
                                 <button onclick="showReportTab('dividends')" class="report-tab px-6 py-3 font-semibold text-gray-600 hover:text-brand-teal" data-tab="dividends">
                                     <i class="fas fa-coins mr-2"></i>Dividends
                                 </button>
@@ -2534,6 +2537,9 @@ Transaction History[TAB]Data[TAB]2025-01-24[TAB]U***13773[TAB]NVDA 07FEB25 138 P
                         
                         <!-- Position Analysis Tab -->
                         <!-- Position Analysis Tab -->
+                        <div id="report-tab-rate-sensitivity" class="report-tab-content hidden">
+                            <div id="rate-sensitivity-content"></div>
+                        </div>
                         <div id="report-tab-positions" class="report-tab-content hidden">
                             <div class="mb-6">
                                 <h3 class="text-2xl font-bold text-gray-800 mb-4">
@@ -3315,6 +3321,7 @@ Transaction History[TAB]Data[TAB]2025-01-24[TAB]U***13773[TAB]NVDA 07FEB25 138 P
         <script src="/static/etf-tab.js"></script>
         <script src="/static/discovery.js"></script>
         <script src="/static/menu-settings.js"></script>
+        <script src="/static/rate-sensitivity.js"></script>
         <script src="/static/app.js"></script>
     </body>
     </html>

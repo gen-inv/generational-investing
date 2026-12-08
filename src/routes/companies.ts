@@ -5,6 +5,7 @@ import { purgeResearch, hasResearch } from '../lib/research-purge'
 import { refreshCompanyData, safeEqual } from '../lib/refresh-company-data'
 import { listPeTickers, storePeResults } from '../lib/pe-store'
 import { addEtfToRoster, refreshEtfData } from '../lib/etf-data'
+import { refreshRateBeta, BETA_NIGHTLY_BATCH } from '../lib/rate-sensitivity'
 import { pickEarningsDate } from '../lib/earnings-date'
 import { markDiscoveryAdded } from './discovery'
 import { authMiddleware } from '../lib/auth'
@@ -136,6 +137,8 @@ routes.post('/api/cron/refresh-company-data', async (c) => {
   const summary = await refreshCompanyData({ db: env.DB, fetchFn: fetch, rapidApiKey: env.RAPIDAPI_KEY || null, etfTickers })
   // the ETFs get their average daily volume refreshed in the same nightly run (10 at a time); it never breaks the company refresh
   try { await refreshEtfData({ db: env.DB, fetchFn: fetch }) } catch (e) { console.error('ETF volume refresh failed:', e) }
+  // the rate-sensitivity betas fill in a few stocks per night (Yahoo prices only, no API key); it never breaks the company refresh
+  try { await refreshRateBeta({ db: env.DB, fetchFn: fetch, batchSize: BETA_NIGHTLY_BATCH }) } catch (e) { console.error('Rate beta refresh failed:', e) }
   return c.json(summary)
 })
 

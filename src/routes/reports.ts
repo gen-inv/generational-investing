@@ -1054,6 +1054,31 @@ routes.get('/api/reports/performance', authMiddleware, async (c) => {
 })
 
 // Position Analysis endpoint - Top holdings, sector allocation, concentration
+// ---- Rate sensitivity report (Reports > Rate sensitivity): how exposed each roster stock is to rising interest rates ----
+import { buildRateReport, refreshRateBeta, BETA_MANUAL_BATCH } from '../lib/rate-sensitivity'
+
+routes.get('/api/reports/rate-sensitivity', authMiddleware, async (c) => {
+  const userId = c.get('userId')
+  try {
+    const today = new Date().toISOString().slice(0, 10)
+    return c.json(await buildRateReport({ db: c.env.DB, researchDb: (c.env as any).RESEARCH_DB || null, userId, today }))
+  } catch (error) {
+    console.error('Rate sensitivity report failed:', error)
+    return c.json({ error: 'Could not build the rate sensitivity report' }, 500)
+  }
+})
+
+// Measures the next batch of roster stocks (10 at a time, oldest first); click again for the rest.
+routes.post('/api/reports/rate-sensitivity/refresh', authMiddleware, async (c) => {
+  const userId = c.get('userId')
+  try {
+    return c.json(await refreshRateBeta({ db: c.env.DB, fetchFn: fetch, userId, batchSize: BETA_MANUAL_BATCH }))
+  } catch (error) {
+    console.error('Rate beta refresh failed:', error)
+    return c.json({ error: 'Could not measure rate betas (has migration 0038 been applied?)' }, 500)
+  }
+})
+
 routes.get('/api/reports/positions', authMiddleware, async (c) => {
   try {
     const userId = c.get('userId')
