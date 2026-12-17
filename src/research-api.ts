@@ -396,12 +396,25 @@ researchApp.get('/queue', researchAccessMiddleware, async (c) => {
 // --- GET /queue/next — SER8-only, atomically claims the oldest pending ticker ---
 researchApp.get('/queue/next', researchAuthMiddleware, async (c) => {
   const db = c.env.RESEARCH_DB
+  // One research run at a time. A run is current from the moment it is claimed until it is complete,
+  // INCLUDING while it waits for Rob's answer (awaiting_reply). Nothing new is handed out meanwhile.
+  const current: any = await db.prepare(`
+    SELECT id, ticker, status FROM pending_research
+    WHERE status IN ('in_progress', 'awaiting_reply')
+    ORDER BY CASE status WHEN 'awaiting_reply' THEN 0 ELSE 1 END, requested_at ASC
+    LIMIT 1
+  `).first()
+  if (current) {
+    return c.json({ ticker: null, blocked: true, message: `${current.ticker} is ${current.status}; one run at a time, so nothing new is handed out.` })
+  }
+
+  // A run whose question Rob has answered resumes before any other pending run; otherwise oldest first.
   const next = await db.prepare(`
     SELECT id, ticker, update_type, user_notes, attempts,
            awaiting_reply_kind, awaiting_reply_question, awaiting_reply_response
     FROM pending_research
     WHERE status = 'pending'
-    ORDER BY requested_at ASC
+    ORDER BY CASE WHEN awaiting_reply_response IS NOT NULL AND awaiting_reply_response <> '' THEN 0 ELSE 1 END, requested_at ASC
     LIMIT 1
   `).first()
 
