@@ -831,40 +831,59 @@ researchApp.post('/:ticker/notes/prune', async (c) => {
 researchApp.post('/:ticker/fcf-trend-events', researchAuthMiddleware, async (c) => {
   const db = c.env.RESEARCH_DB
   const symbol = c.req.param('ticker').toUpperCase()
-  const body = await c.req.json()
-
-  const company = await db.prepare('SELECT id FROM companies WHERE symbol = ?').bind(symbol).first()
-  if (!company) {
-    return c.json({ error: 'Company not found' }, 404)
-  }
-
-  const events = body.events
-  if (!Array.isArray(events) || events.length === 0) {
-    return c.json({ error: 'events must be a non-empty array' }, 400)
-  }
-
-    const createdIds: number[] = []
-  for (const ev of events) {
-    if (!ev.start_year || !ev.end_year || !ev.direction || !ev.flag_level) {
-      return c.json({ error: 'Each event needs start_year, end_year, direction, flag_level' }, 400)
+  try {
+    const body: any = await c.req.json().catch(() => null)
+    if (!body || typeof body !== 'object') {
+      return c.json({ error: 'Request body must be JSON' }, 400)
     }
-    if (!['depressed', 'elevated'].includes(ev.direction)) {
-      return c.json({ error: `Invalid direction "${ev.direction}" -- must be 'depressed' or 'elevated'` }, 400)
+
+    const company: any = await db.prepare('SELECT id FROM companies WHERE symbol = ?').bind(symbol).first()
+    if (!company) {
+      return c.json({ error: 'Company not found' }, 404)
     }
-    if (parseInt(ev.start_year) > parseInt(ev.end_year)) {
-      return c.json({ error: `start_year (${ev.start_year}) cannot be after end_year (${ev.end_year})` }, 400)
+
+    const events = body.events
+    if (!Array.isArray(events) || events.length === 0) {
+      return c.json({ error: 'events must be a non-empty array' }, 400)
     }
-    const result = await db.prepare(`
+
+    // The text columns take text. Kendry may send a list or an object (e.g. affected_metrics as ["OCF", "NetIncome"]):
+    // store it as JSON text instead of letting the database refuse it. Years can arrive as 2022, "2022" or "2022.0".
+    const text = (v: any): string | null => (v === undefined || v === null ? null : typeof v === 'string' ? v : JSON.stringify(v))
+    const year = (v: any): string | null => { const n = parseInt(String(v), 10); return Number.isFinite(n) ? String(n) : null }
+    const num = (v: any): number | null => { if (v === undefined || v === null || v === '') return null; const n = Number(v); return Number.isFinite(n) ? n : null }
+
+    // Everything is validated first and saved in one batch: a bad event leaves nothing half-written.
+    const rows: any[][] = []
+    for (const [i, ev] of events.entries()) {
+      if (!ev || typeof ev !== 'object') {
+        return c.json({ error: `Event ${i + 1} must be an object` }, 400)
+      }
+      const start = year(ev.start_year), end = year(ev.end_year)
+      if (!start || !end || !ev.direction || !ev.flag_level) {
+        return c.json({ error: `Event ${i + 1} needs start_year, end_year, direction, flag_level` }, 400)
+      }
+      if (!['depressed', 'elevated'].includes(ev.direction)) {
+        return c.json({ error: `Invalid direction "${ev.direction}" -- must be 'depressed' or 'elevated'` }, 400)
+      }
+      if (parseInt(start) > parseInt(end)) {
+        return c.json({ error: `start_year (${start}) cannot be after end_year (${end})` }, 400)
+      }
+      rows.push([company.id, start, end, ev.direction, num(ev.deviation_pct), text(ev.flag_level), text(ev.kendry_findings), text(ev.affected_metrics)])
+    }
+
+    const insert = `
       INSERT INTO fcf_trend_events (company_id, start_year, end_year, direction, deviation_pct, flag_level, kendry_findings, affected_metrics)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    `).bind(
-      company.id, ev.start_year, ev.end_year, ev.direction,
-      ev.deviation_pct ?? null, ev.flag_level, ev.kendry_findings ?? null, ev.affected_metrics ?? null
-    ).run()
-    createdIds.push(result.meta.last_row_id as number)
-  }
+    `
+    const results: any[] = await db.batch(rows.map((r) => db.prepare(insert).bind(...r)))
+    const createdIds = results.map((r: any) => r.meta.last_row_id as number)
 
-  return c.json({ success: true, ticker: symbol, event_ids: createdIds })
+    return c.json({ success: true, ticker: symbol, event_ids: createdIds })
+  } catch (error: any) {
+    console.error('fcf-trend-events insert failed:', error)
+    return c.json({ error: 'Could not save the FCF trend events: ' + String((error && error.message) || error).slice(0, 300) }, 500)
+  }
 })
 
 export default researchApp
