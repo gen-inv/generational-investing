@@ -7150,6 +7150,7 @@ async function loadResearchQueue() {
             tbody.innerHTML = '<tr><td colspan="7" class="px-4 py-8 text-center text-gray-500"><i class="fas fa-inbox text-3xl mb-2"></i><p>Queue is empty</p></td></tr>'
             return
         }
+        const movable = queue.filter(q => q.status === 'pending' && !q.awaiting_reply_response)
         tbody.innerHTML = queue.map(item => {
             const statusColors = {
                 'pending': 'bg-blue-100 text-blue-800',
@@ -7168,6 +7169,7 @@ async function loadResearchQueue() {
                     <td class="px-4 py-2 text-sm text-gray-600">${item.requested_at || ''}</td>
                     <td class="px-4 py-2 text-sm text-gray-600">${item.claimed_at || ''}</td>
                     <td class="px-4 py-2 text-center">
+                        ${queueMoveButtons(item, movable)}
                         <button onclick="retryQueueItem(${item.id})" class="px-3 py-1 bg-blue-100 text-blue-700 rounded font-semibold text-sm hover:bg-blue-200 mr-1">
                             <i class="fas fa-redo mr-1"></i>Retry
                         </button>
@@ -7201,6 +7203,27 @@ async function cancelQueueItem(id) {
     } catch (error) {
         alert('Failed to cancel item.')
     }
+}
+
+// Up/down arrows for a pending run. Only runs that wait their turn can move; the first one cannot go up, the last cannot go down.
+function queueMoveButtons(item, movable) {
+    if (item.status !== 'pending' || item.awaiting_reply_response) return ''
+    const i = movable.findIndex(q => q.id === item.id)
+    if (i < 0) return ''
+    const btn = (dir, icon, off) => off
+        ? `<button disabled class="px-2 py-1 bg-gray-100 text-gray-300 rounded text-sm mr-1 cursor-not-allowed"><i class="fas ${icon}"></i></button>`
+        : `<button onclick="moveQueueItem(${item.id}, '${dir}')" title="Move ${dir}" class="px-2 py-1 bg-gray-100 text-gray-700 rounded text-sm hover:bg-gray-200 mr-1"><i class="fas ${icon}"></i></button>`
+    return btn('up', 'fa-arrow-up', i === 0) + btn('down', 'fa-arrow-down', i === movable.length - 1)
+}
+
+async function moveQueueItem(id, direction) {
+    try {
+        const response = await researchFetch(`/queue/${id}/move-${direction}`, { method: 'POST' })
+        if (!response.ok) throw new Error('Move failed: ' + response.status)
+    } catch (error) {
+        alert('Failed to move item.')
+    }
+    loadResearchQueue()
 }
 
 // ====================================

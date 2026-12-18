@@ -622,6 +622,55 @@ researchApp.post('/queue/:id/cancel', researchAccessMiddleware, async (c) => {
   return c.json({ success: true, ticker: row.ticker, status: 'cancelled' })
 })
 
+// --- POST /queue/:id/move-up and /move-down: reorder a PENDING run. Needs a site login or the ingest token. ---
+// The queue is handed out oldest requested_at first, so moving a run means handing the existing timestamps back out in the new order.
+// Equal timestamps (several runs added in the same second) are nudged apart by one second so the order is always strict.
+// Runs that already hold Rob's answer resume before everything else and cannot be moved; running and waiting runs are never touched.
+async function moveQueueRow(c: any, direction: 'up' | 'down') {
+  const db = c.env.RESEARCH_DB
+  const id = Number(c.req.param('id'))
+  const rows = ((await db.prepare(`
+    SELECT id, ticker, requested_at FROM pending_research
+    WHERE status = 'pending' AND (awaiting_reply_response IS NULL OR awaiting_reply_response = '')
+    ORDER BY requested_at ASC, id ASC
+  `).all()).results || []) as any[]
+  const i = rows.findIndex((r) => Number(r.id) === id)
+  if (i < 0) {
+    return c.json({ error: 'Only a pending run without a recorded answer can be moved' }, 409)
+  }
+  const j = direction === 'up' ? i - 1 : i + 1
+  if (j < 0 || j >= rows.length) {
+    return c.json({ success: true, moved: false, ticker: rows[i].ticker, position: i + 1 })
+  }
+  const order = rows.slice()
+  const held = order[i]
+  order[i] = order[j]
+  order[j] = held
+
+  const parse = (s: any) => Date.parse(String(s).replace(' ', 'T') + 'Z')
+  const fmt = (ms: number) => new Date(ms).toISOString().slice(0, 19).replace('T', ' ')
+  const stamps: string[] = []
+  let prev = -Infinity
+  for (const r of rows) {
+    let t = parse(r.requested_at)
+    if (!Number.isFinite(t)) t = Number.isFinite(prev) ? prev + 1000 : Date.now()
+    if (t <= prev) t = prev + 1000
+    prev = t
+    stamps.push(fmt(t))
+  }
+  const statements: any[] = []
+  order.forEach((r, k) => {
+    if (r.requested_at !== stamps[k]) {
+      statements.push(db.prepare(`UPDATE pending_research SET requested_at = ? WHERE id = ? AND status = 'pending'`).bind(stamps[k], r.id))
+    }
+  })
+  if (statements.length) await db.batch(statements)
+  return c.json({ success: true, moved: true, ticker: rows[i].ticker, position: j + 1 })
+}
+
+researchApp.post('/queue/:id/move-up', researchAccessMiddleware, (c) => moveQueueRow(c, 'up'))
+researchApp.post('/queue/:id/move-down', researchAccessMiddleware, (c) => moveQueueRow(c, 'down'))
+
 // --- POST /queue/:id/ask-reply — one consolidated mechanism replacing the three
 // separate ask-* endpoints (meaning-clarity, FCF-trend, ad-hoc). Kendry calls this
 // after actually sending a question via Telegram. Always stores the real question
