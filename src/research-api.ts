@@ -389,7 +389,16 @@ researchApp.get('/queue', researchAccessMiddleware, async (c) => {
     WHERE status IN ('pending', 'in_progress', 'failed', 'awaiting_reply')
     ORDER BY requested_at ASC
   `).all()
-  return c.json({ queue: results.results })
+  // A pending Run-next press (if any) so the page can show it. The table arrives with migration 0015; before that, no request.
+  let run_request: any = null
+  try {
+    run_request = await db.prepare(`
+      SELECT expires_at FROM run_requests WHERE consumed_at IS NULL AND expires_at > datetime('now') ORDER BY id DESC LIMIT 1
+    `).first()
+  } catch (e) {
+    run_request = null
+  }
+  return c.json({ queue: results.results, run_request })
 })
 
 
@@ -670,6 +679,49 @@ async function moveQueueRow(c: any, direction: 'up' | 'down') {
 
 researchApp.post('/queue/:id/move-up', researchAccessMiddleware, (c) => moveQueueRow(c, 'up'))
 researchApp.post('/queue/:id/move-down', researchAccessMiddleware, (c) => moveQueueRow(c, 'down'))
+
+// --- Run next. The site records a run-now request (valid 10 minutes); the SER8 poller sees it within a minute and runs the
+// queue part of the orchestrator once (record any answer Rob sent, then claim the next run). The SER8 can never be reached from here, so a flag it polls for is the only way. ---
+researchApp.post('/queue/run-now', researchAccessMiddleware, async (c) => {
+  const db = c.env.RESEARCH_DB
+  // Only a run that is actually running blocks the button. A run waiting for Rob's answer does NOT: his answer arrives by Telegram and
+  // is only recorded when the SER8 next looks, so Run next is how he says "I have answered, pick it up and continue".
+  const running: any = await db.prepare(`SELECT ticker FROM pending_research WHERE status = 'in_progress' ORDER BY requested_at ASC LIMIT 1`).first()
+  if (running) {
+    return c.json({ error: `${running.ticker} is running`, blocked: true }, 409)
+  }
+  const waiting: any = await db.prepare(`SELECT ticker FROM pending_research WHERE status = 'awaiting_reply' ORDER BY requested_at ASC LIMIT 1`).first()
+  const pending: any = await db.prepare(`SELECT COUNT(*) AS n FROM pending_research WHERE status = 'pending'`).first()
+  if (!waiting && (!pending || !pending.n)) {
+    return c.json({ error: 'Nothing is pending', blocked: true }, 409)
+  }
+  const open: any = await db.prepare(`
+    SELECT expires_at FROM run_requests WHERE consumed_at IS NULL AND expires_at > datetime('now') ORDER BY id DESC LIMIT 1
+  `).first()
+  if (open) {
+    return c.json({ success: true, already: true, expires_at: open.expires_at, waiting: waiting ? waiting.ticker : null })
+  }
+  await db.prepare(`INSERT INTO run_requests (expires_at) VALUES (datetime('now', '+10 minutes'))`).run()
+  const made: any = await db.prepare(`SELECT expires_at FROM run_requests ORDER BY id DESC LIMIT 1`).first()
+  return c.json({ success: true, already: false, expires_at: made ? made.expires_at : null, waiting: waiting ? waiting.ticker : null })
+})
+
+// --- GET /queue/run-request: SER8 poller, one cheap call a minute. Ingest token only. ---
+researchApp.get('/queue/run-request', researchAuthMiddleware, async (c) => {
+  const db = c.env.RESEARCH_DB
+  const open: any = await db.prepare(`
+    SELECT expires_at FROM run_requests WHERE consumed_at IS NULL AND expires_at > datetime('now') ORDER BY id DESC LIMIT 1
+  `).first()
+  return c.json({ requested: !!open, expires_at: open ? open.expires_at : null })
+})
+
+// --- POST /queue/run-request/consume: the poller takes the request once, just before it starts the run. ---
+researchApp.post('/queue/run-request/consume', researchAuthMiddleware, async (c) => {
+  const db = c.env.RESEARCH_DB
+  const r: any = await db.prepare(`UPDATE run_requests SET consumed_at = datetime('now') WHERE consumed_at IS NULL AND expires_at > datetime('now')`).run()
+  const n = r && r.meta ? r.meta.changes : 0
+  return c.json({ consumed: n > 0 })
+})
 
 // --- POST /queue/:id/ask-reply — one consolidated mechanism replacing the three
 // separate ask-* endpoints (meaning-clarity, FCF-trend, ad-hoc). Kendry calls this

@@ -1820,9 +1820,15 @@ Transaction History[TAB]Data[TAB]2025-01-24[TAB]U***13773[TAB]NVDA 07FEB25 138 P
                                 <div class="flex-1">
                                     <div class="flex justify-between items-center mb-4">
                                         <h3 class="text-xl font-bold text-gray-800">Research Queue</h3>
-                                        <button onclick="loadResearchQueue()" class="px-4 py-2 bg-gray-200 text-gray-700 rounded-lg font-semibold hover:bg-gray-300">
-                                            <i class="fas fa-sync mr-2"></i>Refresh
-                                        </button>
+                                        <div class="flex items-center gap-3">
+                                            <span id="run-next-note" class="text-sm text-gray-600"></span>
+                                            <button id="run-next-btn" onclick="runNextResearch()" disabled class="px-4 py-2 bg-gray-200 text-gray-400 rounded-lg font-semibold cursor-not-allowed">
+                                                <i class="fas fa-play mr-2"></i>Run next
+                                            </button>
+                                            <button onclick="loadResearchQueue()" class="px-4 py-2 bg-gray-200 text-gray-700 rounded-lg font-semibold hover:bg-gray-300">
+                                                <i class="fas fa-sync mr-2"></i>Refresh
+                                            </button>
+                                        </div>
                                     </div>
                                     <div class="overflow-x-auto">
                                         <table class="min-w-full bg-white border border-gray-200 rounded-lg">

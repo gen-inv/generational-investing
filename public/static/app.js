@@ -7146,6 +7146,7 @@ async function loadResearchQueue() {
         if (!response.ok) throw new Error('Queue request failed: ' + response.status)
         const data = await response.json()
         const queue = data.queue || []
+        updateRunNextButton(queue, data.run_request)
         if (queue.length === 0) {
             tbody.innerHTML = '<tr><td colspan="7" class="px-4 py-8 text-center text-gray-500"><i class="fas fa-inbox text-3xl mb-2"></i><p>Queue is empty</p></td></tr>'
             return
@@ -7222,6 +7223,56 @@ async function moveQueueItem(id, direction) {
         if (!response.ok) throw new Error('Move failed: ' + response.status)
     } catch (error) {
         alert('Failed to move item.')
+    }
+    loadResearchQueue()
+}
+
+function updateRunNextButton(queue, runRequest) {
+    const btn = document.getElementById('run-next-btn')
+    const note = document.getElementById('run-next-note')
+    if (!btn) return
+    const running = queue.find(q => q.status === 'in_progress')
+    const waiting = queue.find(q => q.status === 'awaiting_reply')
+    const pending = queue.filter(q => q.status === 'pending')
+    const next = pending.find(q => q.awaiting_reply_response) || pending[0]
+    let reason = ''
+    let hint = ''
+    if (runRequest) {
+        const t = new Date(String(runRequest.expires_at).replace(' ', 'T') + 'Z')
+        const when = isNaN(t.getTime()) ? '' : ' (expires ' + t.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) + ')'
+        reason = 'Run requested; the research server starts it within a minute' + when
+    } else if (running) {
+        reason = running.ticker + ' is running'
+    } else if (!waiting && !next) {
+        reason = 'Nothing is pending'
+    } else if (waiting) {
+        hint = waiting.ticker + ' is waiting for your answer; Run next picks it up if you have sent it'
+    }
+    btn.disabled = !!reason
+    btn.dataset.next = waiting ? waiting.ticker : (next ? next.ticker : '')
+    btn.dataset.mode = waiting ? 'reply' : 'start'
+    btn.className = reason
+        ? 'px-4 py-2 bg-gray-200 text-gray-400 rounded-lg font-semibold cursor-not-allowed'
+        : 'px-4 py-2 bg-green-600 text-white rounded-lg font-semibold hover:bg-green-700'
+    if (note) note.textContent = reason || hint
+}
+
+async function runNextResearch() {
+    const btn = document.getElementById('run-next-btn')
+    const next = (btn && btn.dataset.next) || 'the next pending run'
+    const question = btn && btn.dataset.mode === 'reply'
+        ? 'Check for your answer on ' + next + ' and continue its research?'
+        : 'Start research on ' + next + ' now?'
+    if (!confirm(question)) return
+    try {
+        const response = await researchFetch('/queue/run-now', { method: 'POST' })
+        if (!response.ok) {
+            let msg = 'Could not start a run.'
+            try { msg = (await response.json()).error || msg } catch (e) { /* keep the generic message */ }
+            alert(msg)
+        }
+    } catch (error) {
+        alert('Failed to request a run.')
     }
     loadResearchQueue()
 }
