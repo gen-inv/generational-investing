@@ -24,7 +24,10 @@ async function holding(ticker: string, open = false) {
 }
 
 beforeAll(async () => {
-  vi.stubGlobal('fetch', async () => new Response('{}', { status: 500 }))
+  // The Bank of Canada gets a normal answer (no error noise in the test output); every other fetch still fails, as before.
+  vi.stubGlobal('fetch', async (input: any) => String((input && input.url) || input).includes('bankofcanada')
+    ? new Response(JSON.stringify({ observations: [{ d: '2026-02-26', FXUSDCAD: { v: '1.3688' } }] }), { status: 200 })
+    : new Response('{}', { status: 500 }))
   const stmts = schema.split(/;\s*\n/).map(s => s.trim()).filter(s => s && !/^PRAGMA/i.test(s) && !/sqlite_sequence/i.test(s))
   for (const s of stmts) await DB().prepare(s).run()
   const reg = await app.fetch(new Request('http://x/api/auth/register', { method: 'POST', headers: { 'content-type': 'application/json' },
