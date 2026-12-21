@@ -101,6 +101,11 @@ export async function fetchAndCacheExchangeRate(DB: any, month: number, year: nu
         INSERT OR IGNORE INTO exchange_rates (month, year, usd_to_cad, cad_to_usd)
         VALUES (?, ?, ?, ?)
       `).bind(month, year, usdToCad, cadToUsd).run();
+
+      // A fallback saved during an earlier outage (exactly 1.35) is provisional: replace it now that the real rate is in hand.
+      await DB.prepare(`
+        UPDATE exchange_rates SET usd_to_cad = ?, cad_to_usd = ? WHERE month = ? AND year = ? AND usd_to_cad = 1.35
+      `).bind(usdToCad, cadToUsd, month, year).run();
       
       console.log(`✅ Exchange rate cached for ${month}/${year}: ${usdToCad} USD to CAD (from Bank of Canada, date: ${rateDate})`);
     } else {

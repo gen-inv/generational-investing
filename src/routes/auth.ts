@@ -35,11 +35,12 @@ routes.post('/api/auth/register', async (c) => {
     
     // Check if we already have this month's rate cached
     const cached = await DB.prepare(`
-      SELECT id FROM exchange_rates 
+      SELECT id, usd_to_cad FROM exchange_rates
       WHERE month = ? AND year = ?
     `).bind(currentMonth, currentYear).first();
-    
-    if (!cached) {
+
+    // A rate of exactly 1.35 is the fallback saved while the Bank of Canada was down: try again now instead of keeping it for the month.
+    if (!cached || cached.usd_to_cad === 1.35) {
       console.log('Exchange rate not cached, fetching now...');
       // Fetch and cache synchronously (this happens once per month, so it's acceptable)
       await fetchAndCacheExchangeRate(DB, currentMonth, currentYear);
@@ -91,11 +92,12 @@ routes.post('/api/auth/login', async (c) => {
     
     // Check if we already have this month's rate cached
     const cached = await DB.prepare(`
-      SELECT id FROM exchange_rates 
+      SELECT id, usd_to_cad FROM exchange_rates
       WHERE month = ? AND year = ?
     `).bind(currentMonth, currentYear).first();
-    
-    if (!cached) {
+
+    // A rate of exactly 1.35 is the fallback saved while the Bank of Canada was down: try again now instead of keeping it for the month.
+    if (!cached || cached.usd_to_cad === 1.35) {
       console.log('Exchange rate not cached, fetching now...');
       // Fetch and cache synchronously (this happens once per month, so it's acceptable)
       await fetchAndCacheExchangeRate(DB, currentMonth, currentYear);
