@@ -110,6 +110,8 @@ const EXPECTED = [
   "GET /api/covered-calls/:id",
   "GET /api/stocks/:id/purchase-history",
   "GET /api/stocks/:id/purchase-history",
+  "POST /api/stocks/buy-write",
+  "POST /api/stocks/buy-write",
   "GET /api/options",
   "GET /api/options",
   "POST /api/options",

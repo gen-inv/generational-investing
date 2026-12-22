@@ -850,6 +850,255 @@ researchApp.post('/removed/:ticker/purged', researchAuthMiddleware, async (c) =>
 })
 
 // --- GET /api/research/:ticker — full picture for one company ---
+// --- AI model switching (profile > AI Model). The SER8 reports which models Kendry can use; a switch asked for here is recorded and the
+// SER8 applies it at the start of its next pass (never in the middle of a run). The SER8 also reports which models answered each run, for the
+// note at the top of the research Overview. Must stay above GET /:ticker. ---
+const MODEL_ID_RX = /^[A-Za-z0-9][A-Za-z0-9._:\/-]{0,120}$/
+const cleanModelList = (v: any): string[] => (Array.isArray(v) ? v : []).filter((x) => typeof x === 'string' && MODEL_ID_RX.test(x)).slice(0, 80)
+const modelListFromJson = (s: any): string[] => {
+  try { return cleanModelList(JSON.parse(String(s || '[]'))) } catch (e) { return [] }
+}
+
+async function loadModelState(db: any) {
+  let row: any = null
+  try {
+    row = await db.prepare('SELECT * FROM model_state WHERE id = 1').first()
+  } catch (e) {
+    row = null
+  }
+  if (!row) {
+    return { reported: false, primary: null, fallbacks: [] as string[], options: [] as string[], reported_at: null, pending: null, last_result: null }
+  }
+  return {
+    reported: !!row.active_primary,
+    primary: row.active_primary || null,
+    fallbacks: modelListFromJson(row.fallbacks),
+    options: modelListFromJson(row.options),
+    reported_at: row.reported_at || null,
+    pending: row.want_action ? { action: row.want_action, model: row.want_model || null, requested_at: row.want_requested_at || null } : null,
+    last_result: row.last_result_at ? { ok: !!row.last_result_ok, message: row.last_result_message || '', at: row.last_result_at } : null,
+  }
+}
+
+researchApp.get('/model-settings', researchAccessMiddleware, async (c) => {
+  return c.json(await loadModelState(c.env.RESEARCH_DB))
+})
+
+// Ask for a change: {action:'swap'} (primary <-> first backup), {action:'set', model} (that model becomes the primary), {action:'cancel'}.
+researchApp.post('/model-settings', researchAccessMiddleware, async (c) => {
+  const db = c.env.RESEARCH_DB
+  let body: any = {}
+  try { body = await c.req.json() } catch (e) { body = {} }
+  const action = String((body && body.action) || '')
+  if (action === 'cancel') {
+    await db.prepare('UPDATE model_state SET want_action = NULL, want_model = NULL, want_requested_at = NULL WHERE id = 1').run()
+    return c.json({ success: true, pending: null })
+  }
+  const state = await loadModelState(db)
+  if (!state.reported) {
+    return c.json({ error: 'The research server has not reported its models yet. It does so on its next pass.' }, 409)
+  }
+  let model = ''
+  if (action === 'swap') {
+    if (!state.fallbacks.length) return c.json({ error: 'There is no backup model to swap to.' }, 409)
+    model = state.fallbacks[0]
+  } else if (action === 'set') {
+    model = typeof body.model === 'string' ? body.model : ''
+    if (!MODEL_ID_RX.test(model)) return c.json({ error: 'Not a valid model.' }, 400)
+    if (model === state.primary) return c.json({ error: model + ' is already the primary.' }, 409)
+    if (!state.options.includes(model) && !state.fallbacks.includes(model)) return c.json({ error: model + ' is not one of the available models.' }, 400)
+  } else {
+    return c.json({ error: 'Unknown action.' }, 400)
+  }
+  await db.prepare(`UPDATE model_state SET want_action = ?, want_model = ?, want_requested_at = datetime('now') WHERE id = 1`).bind(action, model).run()
+  return c.json({ success: true, pending: { action, model } })
+})
+
+// SER8 poller and orchestrator: is a change waiting? (ingest token only)
+researchApp.get('/model-settings/pending', researchAuthMiddleware, async (c) => {
+  const state = await loadModelState(c.env.RESEARCH_DB)
+  return c.json({
+    pending: !!state.pending,
+    action: state.pending ? state.pending.action : null,
+    model: state.pending ? state.pending.model : null,
+    requested_at: state.pending ? state.pending.requested_at : null,
+    reported: state.reported,
+  })
+})
+
+// SER8: its current primary, backups and the models it can use.
+researchApp.post('/model-settings/report', researchAuthMiddleware, async (c) => {
+  const db = c.env.RESEARCH_DB
+  let body: any = {}
+  try { body = await c.req.json() } catch (e) { body = {} }
+  const primary = typeof body.primary === 'string' ? body.primary : ''
+  if (!MODEL_ID_RX.test(primary)) return c.json({ error: 'primary is required' }, 400)
+  const fallbacks = cleanModelList(body.fallbacks)
+  const options = cleanModelList(body.options)
+  await db.prepare(`
+    INSERT INTO model_state (id, active_primary, fallbacks, options, reported_at) VALUES (1, ?, ?, ?, datetime('now'))
+    ON CONFLICT(id) DO UPDATE SET active_primary = excluded.active_primary, fallbacks = excluded.fallbacks, options = excluded.options, reported_at = excluded.reported_at
+  `).bind(primary, JSON.stringify(fallbacks), JSON.stringify(options)).run()
+  return c.json({ success: true })
+})
+
+// SER8: the requested change was applied (ok) or could not be (not ok, with the reason). Clears the request it answered, not a newer one.
+researchApp.post('/model-settings/applied', researchAuthMiddleware, async (c) => {
+  const db = c.env.RESEARCH_DB
+  let body: any = {}
+  try { body = await c.req.json() } catch (e) { body = {} }
+  const primary = typeof body.primary === 'string' && MODEL_ID_RX.test(body.primary) ? body.primary : null
+  const fallbacks = Array.isArray(body.fallbacks) ? JSON.stringify(cleanModelList(body.fallbacks)) : null
+  await db.prepare(`
+    UPDATE model_state SET last_result_ok = ?, last_result_message = ?, last_result_at = datetime('now'),
+      active_primary = COALESCE(?, active_primary), fallbacks = COALESCE(?, fallbacks)
+    WHERE id = 1
+  `).bind(body.ok ? 1 : 0, String(body.message || '').slice(0, 500), primary, fallbacks).run()
+  if (typeof body.requested_at === 'string') {
+    await db.prepare('UPDATE model_state SET want_action = NULL, want_model = NULL, want_requested_at = NULL WHERE id = 1 AND want_requested_at = ?').bind(body.requested_at).run()
+  }
+  return c.json({ success: true })
+})
+
+// SER8: which models answered one research run (one log). Safe to send twice.
+researchApp.post('/model-settings/run', researchAuthMiddleware, async (c) => {
+  const db = c.env.RESEARCH_DB
+  let body: any = {}
+  try { body = await c.req.json() } catch (e) { body = {} }
+  const ticker = String(body.ticker || '').toUpperCase()
+  const logName = String(body.log_name || '').slice(0, 200)
+  if (!/^[A-Z0-9.\-]{1,12}$/.test(ticker) || !logName) return c.json({ error: 'ticker and log_name are required' }, 400)
+  const pendingId = Number.isInteger(body.pending_id) ? body.pending_id : null
+  let recorded = 0
+  for (const m of (Array.isArray(body.models) ? body.models : []).slice(0, 20)) {
+    const provider = m && typeof m.provider === 'string' ? m.provider : ''
+    const model = m && typeof m.model === 'string' ? m.model : ''
+    const calls = m && Number.isInteger(m.calls) ? m.calls : 0
+    if (!MODEL_ID_RX.test(provider) || !MODEL_ID_RX.test(model) || calls < 1) continue
+    const r: any = await db.prepare('INSERT OR IGNORE INTO research_run_models (ticker, pending_id, log_name, provider, model, calls) VALUES (?, ?, ?, ?, ?, ?)')
+      .bind(ticker, pendingId, logName, provider, model, calls).run()
+    recorded += r && r.meta ? r.meta.changes : 0
+  }
+  return c.json({ success: true, recorded })
+})
+
+// Which models did the latest research round for a ticker use? A round is every run for the same queue request (a run can span several passes
+// when Kendry asks a question), so the totals cover all of it.
+researchApp.get('/model-settings/for/:ticker', researchAccessMiddleware, async (c) => {
+  const db = c.env.RESEARCH_DB
+  const ticker = c.req.param('ticker').toUpperCase()
+  let last: any = null
+  try {
+    last = await db.prepare('SELECT pending_id FROM research_run_models WHERE ticker = ? ORDER BY id DESC LIMIT 1').bind(ticker).first()
+  } catch (e) {
+    last = null
+  }
+  if (!last) return c.json({ models: [], total_calls: 0, runs: 0, since: null, until: null })
+  const rows = await db.prepare(`
+    SELECT provider, model, SUM(calls) AS calls FROM research_run_models WHERE ticker = ? AND pending_id IS ?
+    GROUP BY provider, model ORDER BY calls DESC, model ASC
+  `).bind(ticker, last.pending_id).all()
+  const span: any = await db.prepare(`
+    SELECT MIN(recorded_at) AS since, MAX(recorded_at) AS until, COUNT(DISTINCT log_name) AS runs FROM research_run_models WHERE ticker = ? AND pending_id IS ?
+  `).bind(ticker, last.pending_id).first()
+  const models = rows.results as any[]
+  return c.json({ models, total_calls: models.reduce((n, m) => n + Number(m.calls || 0), 0), runs: span ? span.runs : 0, since: span ? span.since : null, until: span ? span.until : null })
+})
+
+// --- Pitch Deck. The research window asks for a deck; the SER8 claims the request, writes the narrative with the same AI stack as research runs,
+// adds the numbers (financials, valuation rebuilt from the valuation tool, price with its date, logo) and posts the finished deck back.
+// The browser then builds the PDF from it. Must stay above GET /:ticker. ---
+const PITCH_TICKER_RX = /^[A-Z0-9][A-Z0-9.\-]{0,11}$/
+const PITCH_MAX_CHARS = 950000
+
+async function pitchStatus(db: any, ticker: string) {
+  let row: any = null
+  try {
+    row = await db.prepare('SELECT status, requested_at, generated_at, error, deck IS NOT NULL AS has_deck FROM pitch_decks WHERE ticker = ?').bind(ticker).first()
+  } catch (e) {
+    row = null
+  }
+  if (!row) return { ticker, status: 'none', has_deck: false, requested_at: null, generated_at: null, error: null }
+  return { ticker, status: row.status, has_deck: !!row.has_deck, requested_at: row.requested_at || null, generated_at: row.generated_at || null, error: row.error || null }
+}
+
+// SER8 poller: is a deck waiting? (ingest token only)
+researchApp.get('/pitch-deck/pending', researchAuthMiddleware, async (c) => {
+  const row: any = await c.env.RESEARCH_DB.prepare(`SELECT COUNT(*) AS n FROM pitch_decks WHERE status = 'requested'`).first()
+  return c.json({ pending: !!(row && row.n > 0), count: row ? row.n : 0 })
+})
+
+// SER8 job: take the oldest request. One caller gets each request; a deck claimed long ago whose job never reported back goes back in the queue.
+researchApp.post('/pitch-deck/claim', researchAuthMiddleware, async (c) => {
+  const db = c.env.RESEARCH_DB
+  await db.prepare(`UPDATE pitch_decks SET status = 'requested' WHERE status = 'generating' AND claimed_at < datetime('now', '-90 minutes')`).run()
+  for (let i = 0; i < 3; i++) {
+    const row: any = await db.prepare(`SELECT ticker FROM pitch_decks WHERE status = 'requested' ORDER BY requested_at ASC, ticker ASC LIMIT 1`).first()
+    if (!row) return c.json({ request: null })
+    const r: any = await db.prepare(`UPDATE pitch_decks SET status = 'generating', claimed_at = datetime('now') WHERE ticker = ? AND status = 'requested'`).bind(row.ticker).run()
+    if (r && r.meta && r.meta.changes === 1) return c.json({ request: { ticker: row.ticker } })
+  }
+  return c.json({ request: null })
+})
+
+// SER8 job: the finished deck, or why it could not be built. A failed rebuild keeps the previous deck.
+researchApp.post('/pitch-deck/:ticker/result', researchAuthMiddleware, async (c) => {
+  const db = c.env.RESEARCH_DB
+  const ticker = c.req.param('ticker').toUpperCase()
+  if (!PITCH_TICKER_RX.test(ticker)) return c.json({ error: 'Not a valid ticker.' }, 400)
+  let body: any = {}
+  try { body = await c.req.json() } catch (e) { body = {} }
+  const row: any = await db.prepare('SELECT status FROM pitch_decks WHERE ticker = ?').bind(ticker).first()
+  if (!row) return c.json({ error: 'No pitch deck was requested for ' + ticker + '.' }, 404)
+  if (body && body.status === 'ready') {
+    const deck = body.deck
+    if (!deck || typeof deck !== 'object' || !deck.narrative || typeof deck.narrative !== 'object' || !deck.bundle || typeof deck.bundle !== 'object') {
+      return c.json({ error: 'The deck needs a narrative and a bundle.' }, 400)
+    }
+    const text = JSON.stringify(deck)
+    if (text.length > PITCH_MAX_CHARS) return c.json({ error: 'The deck is too large.' }, 413)
+    await db.prepare(`UPDATE pitch_decks SET status = 'ready', deck = ?, generated_at = datetime('now'), error = NULL WHERE ticker = ?`).bind(text, ticker).run()
+    return c.json({ success: true })
+  }
+  if (body && body.status === 'failed') {
+    await db.prepare(`UPDATE pitch_decks SET status = 'failed', error = ? WHERE ticker = ?`).bind(String(body.error || 'The pitch deck could not be built.').slice(0, 500), ticker).run()
+    return c.json({ success: true })
+  }
+  return c.json({ error: 'status must be ready or failed.' }, 400)
+})
+
+// Research window: ask for a deck (or a rebuild). A request already waiting or running is left alone.
+researchApp.post('/pitch-deck/:ticker/request', researchAccessMiddleware, async (c) => {
+  const db = c.env.RESEARCH_DB
+  const ticker = c.req.param('ticker').toUpperCase()
+  if (!PITCH_TICKER_RX.test(ticker)) return c.json({ error: 'Not a valid ticker.' }, 400)
+  const cur = await pitchStatus(db, ticker)
+  if (cur.status === 'requested' || cur.status === 'generating') return c.json(cur)
+  await db.prepare(`
+    INSERT INTO pitch_decks (ticker, status, requested_at) VALUES (?, 'requested', datetime('now'))
+    ON CONFLICT(ticker) DO UPDATE SET status = 'requested', requested_at = datetime('now'), claimed_at = NULL, error = NULL
+  `).bind(ticker).run()
+  return c.json(await pitchStatus(db, ticker))
+})
+
+// Research window: the finished deck, for building the PDF.
+researchApp.get('/pitch-deck/:ticker/data', researchAccessMiddleware, async (c) => {
+  const ticker = c.req.param('ticker').toUpperCase()
+  const row: any = await c.env.RESEARCH_DB.prepare('SELECT deck, generated_at FROM pitch_decks WHERE ticker = ?').bind(ticker).first()
+  if (!row || !row.deck) return c.json({ error: 'No pitch deck has been built for ' + ticker + ' yet.' }, 404)
+  let deck: any = null
+  try { deck = JSON.parse(row.deck) } catch (e) { deck = null }
+  if (!deck) return c.json({ error: 'The stored deck could not be read. Rebuild it.' }, 500)
+  return c.json({ ticker, generated_at: row.generated_at, deck })
+})
+
+// Research window: where is it? none | requested | generating | ready | failed (a rebuild keeps the old deck: has_deck stays true).
+researchApp.get('/pitch-deck/:ticker', researchAccessMiddleware, async (c) => {
+  const ticker = c.req.param('ticker').toUpperCase()
+  if (!PITCH_TICKER_RX.test(ticker)) return c.json({ error: 'Not a valid ticker.' }, 400)
+  return c.json(await pitchStatus(c.env.RESEARCH_DB, ticker))
+})
+
 researchApp.get('/:ticker', researchAccessMiddleware, async (c) => {
   const db = c.env.RESEARCH_DB
   const symbol = c.req.param('ticker').toUpperCase()

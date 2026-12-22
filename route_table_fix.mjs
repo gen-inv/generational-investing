@@ -1,30 +1,19 @@
-// Adds the 4 user-preferences routes and the cron refresh route to the expected route list. Run from the repo root.
+// route_table_fix.mjs -- adds the two "POST /api/stocks/buy-write" entries to test/route-table.test.ts, right after the purchase-history entries.
 import fs from 'fs'
-const p = 'test/route-table.test.ts'
-if (!fs.existsSync(p)) { console.log('NOTHING WRITTEN: ' + p + ' not found (run from the repo root)'); process.exit(1) }
-const raw = fs.readFileSync(p, 'utf8'), crlf = raw.includes('\r\n')
-let t = raw.replace(/\r\n/g, '\n')
-const count = (s, x) => s.split(x).length - 1
-const steps = [
-  ['user preferences routes',
-    '  "PUT /api/user/profile",\n  "PUT /api/user/profile",\n  "PUT /api/user/password",',
-    '  "PUT /api/user/profile",\n  "PUT /api/user/profile",\n  "GET /api/user/preferences",\n  "GET /api/user/preferences",\n  "PUT /api/user/preferences",\n  "PUT /api/user/preferences",\n  "PUT /api/user/password",',
-    '"GET /api/user/preferences"'],
-  ['cron refresh route',
-    '  "PUT /api/companies/:id",\n  "PUT /api/companies/:id",\n  "POST /api/companies/:id/fetch-earnings",',
-    '  "PUT /api/companies/:id",\n  "PUT /api/companies/:id",\n  "POST /api/cron/refresh-company-data",\n  "POST /api/companies/:id/fetch-earnings",',
-    '"POST /api/cron/refresh-company-data"'],
-]
-const misses = []
-for (const [name, o, n, marker] of steps) {
-  if (t.includes(marker)) continue            // already applied
-  const c = count(t, o)
-  if (c !== 1) { misses.push(`"${name}" matched ${c} times (needs exactly 1)`); continue }
-  t = t.replace(o, () => n)
-}
-if (misses.length) { console.log('NOTHING WRITTEN:\n  - ' + misses.join('\n  - ')); process.exit(1) }
-if (t === raw.replace(/\r\n/g, '\n')) { console.log('Already applied, nothing to do.'); process.exit(0) }
-const stamp = new Date().toISOString().replace(/[:.]/g, '-')
-fs.copyFileSync(p, p + '.bak-routes-' + stamp)
-fs.writeFileSync(p, crlf ? t.replace(/\n/g, '\r\n') : t)
-console.log('updated ' + p + '\nBackup: ' + p + '.bak-routes-' + stamp + ' (delete it after you commit)')
+const f = 'test/route-table.test.ts'
+if (!fs.existsSync(f)) { console.log('STOP: ' + f + ' not found (run from the repo root)'); process.exit(1) }
+const raw = fs.readFileSync(f, 'utf8')
+const crlf = (raw.match(/\r\n/g) || []).length, lf = (raw.match(/\n/g) || []).length - crlf
+if (crlf && lf) { console.log('STOP: mixed line endings'); process.exit(1) }
+const eol = crlf ? '\r\n' : '\n'
+const lines = raw.split(eol)
+if (lines.some((l) => l.includes('POST /api/stocks/buy-write'))) { console.log('Already applied.'); process.exit(0) }
+const idx = []
+lines.forEach((l, i) => { if (l.includes('GET /api/stocks/:id/purchase-history')) idx.push(i) })
+if (idx.length !== 2 || idx[1] !== idx[0] + 1) { console.log('STOP: expected 2 consecutive purchase-history lines, found ' + idx.length + ' at ' + idx.join(',')); process.exit(1) }
+const tmpl = lines[idx[1]]
+const add = tmpl.replace('GET /api/stocks/:id/purchase-history', 'POST /api/stocks/buy-write')
+fs.copyFileSync(f, f + '.bak-' + new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14) + '-buywrite')
+lines.splice(idx[1] + 1, 0, add, add)
+fs.writeFileSync(f, lines.join(eol), 'utf8')
+console.log('Added 2 lines after line ' + (idx[1] + 1) + ':\n' + add)

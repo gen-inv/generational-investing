@@ -9,6 +9,7 @@ import { routes as authRoutes } from './routes/auth'
 import { routes as companiesRoutes } from './routes/companies'
 import { routes as accountsRoutes } from './routes/accounts'
 import { routes as stocksRoutes } from './routes/stocks'
+import { routes as buyWriteRoutes } from './routes/buy-write'
 import { routes as optionsRoutes } from './routes/options'
 import { routes as dailyTradesRoutes } from './routes/daily-trades'
 import { routes as reportsRoutes } from './routes/reports'
@@ -39,6 +40,7 @@ app.route('/', authRoutes)
 app.route('/', companiesRoutes)
 app.route('/', accountsRoutes)
 app.route('/', stocksRoutes)
+app.route('/', buyWriteRoutes)
 app.route('/', optionsRoutes)
 app.route('/', dailyTradesRoutes)
 app.route('/', reportsRoutes)

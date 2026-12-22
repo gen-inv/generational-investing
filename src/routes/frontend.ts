@@ -320,6 +320,9 @@ routes.get('/', (c) => {
                                     <a href="#" onclick="showPasswordModal(); return false;" class="block px-4 py-2 text-sm text-gray-700 hover:bg-gray-100">
                                         <i class="fas fa-key mr-2"></i>Change Password
                                     </a>
+                                    <a href="#" onclick="showModelSettings(); return false;" class="block px-4 py-2 text-sm text-gray-700 hover:bg-gray-100">
+                                        <i class="fas fa-robot mr-2"></i>AI Model
+                                    </a>
                                     <a href="#" onclick="showMenuSettings(); return false;" class="block px-4 py-2 text-sm text-gray-700 hover:bg-gray-100">
                                         <i class="fas fa-sliders-h mr-2"></i>Menu Settings
                                     </a>
@@ -502,9 +505,14 @@ routes.get('/', (c) => {
                     <div id="stocks-section" class="section hidden">
                         <div class="flex justify-between items-center mb-6">
                             <h2 class="text-3xl font-bold text-brand-teal">Stock Trades</h2>
-                            <button onclick="showStockForm()" class="btn-primary">
-                                <i class="fas fa-plus mr-2"></i>Add Stock Trade
-                            </button>
+                            <div class="flex gap-3">
+                                <button onclick="showStockForm()" class="btn-primary">
+                                    <i class="fas fa-plus mr-2"></i>Add Stock Trade
+                                </button>
+                                <button onclick="showBuyWriteForm()" class="btn-primary bg-gradient-to-r from-sky-500 to-sky-600 hover:from-sky-600 hover:to-sky-700">
+                                    <i class="fas fa-plus mr-2"></i>Add Buy-Write
+                                </button>
+                            </div>
                         </div>
                         
                         <!-- Account Tabs -->
@@ -3320,6 +3328,7 @@ Transaction History[TAB]Data[TAB]2025-01-24[TAB]U***13773[TAB]NVDA 07FEB25 138 P
         <script src="/static/modal-assign.js"></script>
         <script src="/static/modal-option.js"></script>
         <script src="/static/modal-stock.js"></script>
+        <script src="/static/modal-buy-write.js"></script>
         <script src="/static/modal-cc-manage.js"></script>
         <script src="/static/modal-position.js"></script>
         <script src="/static/modal-sell-edit.js"></script>

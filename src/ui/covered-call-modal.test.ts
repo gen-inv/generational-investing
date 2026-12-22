@@ -69,7 +69,7 @@ describe('covered call entry modal', () => {
     expect(t).toContain('If called away: gain +$1,198.00')
     expect(t).toContain('Break-even price $49.01 / share')
     expect(t).toContain('Days to expiry 30')
-    expect(t).toMatch(/Return if unchanged 1\.98% 24\.1% annualized/)
+    expect(t).toMatch(/Return if Call Expires Worthless 1\.98% 24\.1% annualized/)
   })
 
   it('updates as the inputs change', async () => {

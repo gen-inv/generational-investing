@@ -23,15 +23,19 @@
   }
   const COLOURS = { STOCK: 'blue' }
   Object.keys(STRATEGIES).forEach(k => { COLOURS[k] = STRATEGIES[k].colour })
+  // Windows that are not an option strategy: their own colour, and (optionally) their own shades [header from, header to, button, button hover]
+  COLOURS.BUY_WRITE = 'sky'
+  const SHADES = { BUY_WRITE: [500, 600, 600, 700] }
 
   function theme(strategy) {
     const c = COLOURS[strategy] || 'gray'
+    const sh = SHADES[strategy] || [600, 700, 600, 700]
     return {
       colour: c,
-      header: `bg-gradient-to-r from-${c}-600 to-${c}-700`,
+      header: `bg-gradient-to-r from-${c}-${sh[0]} to-${c}-${sh[1]}`,
       sub: `text-${c}-100`,
       closeHover: `hover:text-${c}-200`,
-      button: `bg-${c}-600 hover:bg-${c}-700`,
+      button: `bg-${c}-${sh[2]} hover:bg-${c}-${sh[3]}`,
       panel: `bg-${c}-50 border-${c}-200`,
       panelTitle: `text-${c}-900`,
       panelText: `text-${c}-800`,

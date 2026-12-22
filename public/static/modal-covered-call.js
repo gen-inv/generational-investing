@@ -82,7 +82,7 @@ async function initiateCoveredCall(stockId) {
 
     K.renderAnalysis(panel, [
       { label: 'Net premium income', value: K.fmt.money(a.netPremium, { plus: true }), tone: a.netPremium >= 0 ? 'good' : 'bad' },
-      { label: 'Return if unchanged', value: K.fmt.pct(a.returnIfUnchanged), sub: ann(a.annualizedIfUnchanged), tone: 'good' },
+      { label: 'Return if Call Expires Worthless', value: K.fmt.pct(a.returnIfUnchanged), sub: ann(a.annualizedIfUnchanged), tone: 'good' },
       { label: 'If called away: gain', value: K.fmt.money(a.gainIfCalled, { plus: true }), sub: `${K.fmt.pct(a.returnIfCalled)} ${ann(a.annualizedIfCalled)}`.trim(), tone: a.gainIfCalled >= 0 ? 'good' : 'bad' },
       { label: 'Break-even price', value: K.fmt.money(a.breakeven) + ' / share' },
       { label: 'Downside protection', value: K.fmt.pct(a.downsideProtection), sub: 'of cost basis' },
