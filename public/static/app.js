@@ -9715,11 +9715,697 @@ function switchResearchTab(tabName) {
 // ============================================================================
 // Overview Tab - Quick-Five, Valuation, Scoresheet, Anti-Fragile
 // ============================================================================
+function modelEsc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))
+}
+
+// Note at the top of the research Overview: which AI model ran the latest research round. Research from before model recording began has none.
+async function loadResearchModelNote(ticker) {
+    const el = document.getElementById('research-model-note')
+    if (!el || !ticker) return
+    try {
+        const response = await researchFetch('/model-settings/for/' + encodeURIComponent(ticker))
+        if (!response.ok) return
+        const data = await response.json()
+        const models = data.models || []
+        if (!models.length || !document.body.contains(el)) return
+        const calls = n => n + (Number(n) === 1 ? ' call' : ' calls')
+        let when = ''
+        if (data.until) {
+            const d = new Date(String(data.until).replace(' ', 'T') + 'Z')
+            if (!isNaN(d.getTime())) when = ' &middot; ' + modelEsc(d.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }))
+        }
+        const main = models[0]
+        const others = models.slice(1).map(m => modelEsc(m.provider + '/' + m.model) + ' (' + calls(m.calls) + ')')
+        el.innerHTML = '<div class="p-3 bg-teal-50 border border-teal-200 rounded-lg text-sm text-gray-700">'
+            + '<i class="fas fa-robot text-teal-600 mr-2"></i>Researched by <strong>' + modelEsc(main.provider + '/' + main.model) + '</strong> (' + calls(main.calls) + ')'
+            + (others.length ? ' &middot; backup also answered: ' + others.join(', ') : '') + when + '</div>'
+        el.hidden = false
+    } catch (e) {
+        /* the note is optional */
+    }
+}
+
+// Profile > AI Model: see which model Kendry runs on, swap with the first backup, or pick another. The research server applies it at the
+// start of its next pass (within about a minute when idle; after the current run when one is in progress).
+async function showModelSettings() {
+    const dd = document.getElementById('user-dropdown')
+    if (dd) dd.classList.add('hidden')
+    const old = document.getElementById('model-modal')
+    if (old) old.remove()
+    const modal = document.createElement('div')
+    modal.id = 'model-modal'
+    modal.className = 'fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50'
+    modal.innerHTML = '<div class="bg-white rounded-lg shadow-xl w-full max-w-lg p-6">'
+        + '<div class="flex justify-between items-center mb-4">'
+        + '<h2 class="text-2xl font-bold text-brand-teal"><i class="fas fa-robot mr-2"></i>AI Model</h2>'
+        + '<button onclick="document.getElementById(\'model-modal\').remove()" class="text-gray-500 hover:text-gray-700"><i class="fas fa-times text-xl"></i></button>'
+        + '</div><div id="model-modal-body" class="text-sm text-gray-700">Loading...</div></div>'
+    document.body.appendChild(modal)
+    await renderModelSettings()
+}
+
+async function renderModelSettings() {
+    const body = document.getElementById('model-modal-body')
+    if (!body) return
+    let s
+    try {
+        const response = await researchFetch('/model-settings')
+        if (!response.ok) throw new Error('status ' + response.status)
+        s = await response.json()
+    } catch (e) {
+        body.textContent = 'Could not load the model settings.'
+        return
+    }
+    if (!s.reported) {
+        body.innerHTML = '<p>The research server has not reported its models yet. It does so at the start of its next pass (within about 15 minutes); then this page lists them.</p>'
+        return
+    }
+    const backups = (s.fallbacks || []).map((m, i) => '<li>' + (i + 1) + '. ' + modelEsc(m) + '</li>').join('')
+    const choices = (s.options || []).filter(m => m !== s.primary).map(m => {
+        const n = (s.fallbacks || []).indexOf(m)
+        return '<option value="' + modelEsc(m) + '">' + modelEsc(m) + (n >= 0 ? '  (backup ' + (n + 1) + ')' : '') + '</option>'
+    }).join('')
+    let html = '<div class="mb-4 p-3 bg-gray-50 rounded-lg"><div class="text-xs text-gray-500 mb-1">Primary (used first)</div><div class="text-base font-semibold">' + modelEsc(s.primary) + '</div>'
+        + '<div class="text-xs text-gray-500 mt-3 mb-1">Backups, in order (used if the primary fails)</div>'
+        + (backups ? '<ul class="space-y-1">' + backups + '</ul>' : '<div>None</div>') + '</div>'
+    if (s.pending) {
+        html += '<div class="mb-4 p-3 bg-amber-50 border border-amber-200 rounded-lg">Change requested: <strong>' + modelEsc(s.pending.model) + '</strong> becomes the primary. '
+            + 'The research server applies it at the start of its next pass; if a research run is in progress it waits until that run ends. '
+            + '<button onclick="requestModelChange(\'cancel\')" class="ml-2 underline text-amber-900">Cancel the change</button></div>'
+    } else if (s.last_result) {
+        html += '<div class="mb-4 p-3 ' + (s.last_result.ok ? 'bg-green-50 border border-green-200' : 'bg-red-50 border border-red-200') + ' rounded-lg">'
+            + (s.last_result.ok ? 'Last change applied: ' : 'Last change failed: ') + modelEsc(s.last_result.message) + '</div>'
+    }
+    html += '<div class="flex flex-col gap-3">'
+        + ((s.fallbacks || []).length
+            ? '<button onclick="requestModelChange(\'swap\')" class="px-4 py-2 bg-brand-teal text-white rounded-lg hover:bg-opacity-90"><i class="fas fa-exchange-alt mr-2"></i>Swap with the first backup (' + modelEsc(s.fallbacks[0]) + ')</button>'
+            : '')
+        + (choices
+            ? '<div class="flex gap-2"><select id="model-pick" class="flex-1 px-3 py-2 border border-gray-300 rounded-lg">' + choices + '</select>'
+                + '<button onclick="requestModelChange(\'set\')" class="px-4 py-2 bg-gray-200 text-gray-800 rounded-lg hover:bg-gray-300">Make primary</button></div>'
+            : '')
+        + '</div><p class="mt-4 text-xs text-gray-500">The old primary becomes the first backup. A switch never interrupts a run that is already going; a run waiting for your answer continues on the new model.'
+        + ' Reported by the research server ' + modelEsc(s.reported_at || '') + ' UTC.</p>'
+    body.innerHTML = html
+}
+
+async function requestModelChange(action) {
+    const payload = { action }
+    if (action === 'set') {
+        const pick = document.getElementById('model-pick')
+        if (!pick || !pick.value) return
+        payload.model = pick.value
+    }
+    if (action !== 'cancel' && !confirm(action === 'swap' ? 'Swap the primary model with the first backup?' : 'Make ' + payload.model + ' the primary model?')) return
+    try {
+        const response = await researchFetch('/model-settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) })
+        if (!response.ok) {
+            let msg = 'Could not request the change.'
+            try { msg = (await response.json()).error || msg } catch (e) { /* keep the generic message */ }
+            alert(msg)
+        }
+    } catch (error) {
+        alert('Failed to request the change.')
+    }
+    renderModelSettings()
+}
+
+// ---------- Pitch Deck: button in the research window, request/status, PDF ----------
+// The research window shows a Pitch Deck button. Clicking it asks the research server (SER8) to write the narrative with the same AI stack as
+// research runs and to add the numbers; a few minutes later the button becomes Download PDF. The PDF is built here in the browser.
+var PITCH_PDFMAKE_URL = 'https://cdnjs.cloudflare.com/ajax/libs/pdfmake/0.2.7/pdfmake.min.js'
+var PITCH_FONTS_URL = 'https://cdnjs.cloudflare.com/ajax/libs/pdfmake/0.2.7/vfs_fonts.js'
+var pitchDeckTimer = null
+var pitchDeckSymbol = null
+
+function pdkSetBox(html) {
+    const box = document.getElementById('pitch-deck-box')
+    if (box) box.innerHTML = html
+    return box
+}
+
+async function mountPitchDeckButton(symbol) {
+    if (!symbol) return
+    if (pitchDeckTimer) { clearTimeout(pitchDeckTimer); pitchDeckTimer = null }
+    pitchDeckSymbol = symbol
+    let box = document.getElementById('pitch-deck-box')
+    if (!box) {
+        box = document.createElement('div')
+        box.id = 'pitch-deck-box'
+        box.className = 'ml-auto mr-4 flex items-center gap-3 text-sm'
+        const title = document.getElementById('research-modal-title')
+        const header = title && title.parentElement
+        const closeBtn = header && header.querySelector ? header.querySelector('button') : null
+        if (header && closeBtn) header.insertBefore(box, closeBtn)
+        else {
+            const ov = document.getElementById('research-overview-tab')
+            if (!ov || !ov.prepend) return
+            box.className = 'mb-3 flex items-center gap-3 text-sm text-gray-700'
+            ov.prepend(box)
+        }
+    }
+    await refreshPitchDeckBox(symbol)
+}
+
+async function refreshPitchDeckBox(symbol) {
+    const box = document.getElementById('pitch-deck-box')
+    if (!box || pitchDeckSymbol !== symbol) return
+    let s
+    try {
+        const response = await researchFetch('/pitch-deck/' + encodeURIComponent(symbol))
+        if (!response.ok) throw new Error('status ' + response.status)
+        s = await response.json()
+    } catch (e) {
+        pdkSetBox('<span class="text-xs opacity-80">Pitch Deck unavailable</span>')
+        return
+    }
+    if (!document.getElementById('pitch-deck-box') || pitchDeckSymbol !== symbol) return
+    const sym = modelEsc(symbol)
+    const btn = 'px-3 py-1.5 bg-white text-teal-800 rounded font-semibold hover:bg-teal-50'
+    const link = 'underline text-xs opacity-90 hover:opacity-100'
+    const dl = s.has_deck ? '<button onclick="downloadPitchDeck(\'' + sym + '\')" class="' + btn + '"><i class="fas fa-file-pdf mr-1"></i>Download PDF</button>' : ''
+    const built = s.generated_at ? '<span class="text-xs opacity-80">Built ' + modelEsc(String(s.generated_at).slice(0, 16)) + ' UTC</span>' : ''
+    if (s.status === 'requested' || s.status === 'generating') {
+        pdkSetBox(dl + '<span class="px-3 py-1.5 bg-teal-800 rounded"><i class="fas fa-spinner fa-spin mr-1"></i>' + (s.has_deck ? 'Rebuilding' : 'Building pitch deck') + ' (2 to 5 minutes)</span>')
+        pitchDeckTimer = setTimeout(() => refreshPitchDeckBox(symbol), 15000)
+    } else if (s.status === 'failed') {
+        pdkSetBox(dl + '<button onclick="requestPitchDeck(\'' + sym + '\')" class="' + btn + '"><i class="fas fa-redo mr-1"></i>' + (s.has_deck ? 'Rebuild' : 'Retry pitch deck') + '</button>'
+            + '<span class="text-xs text-red-200" title="' + modelEsc(s.error || '') + '">Last build failed</span>')
+    } else if (s.has_deck) {
+        pdkSetBox(dl + '<button onclick="requestPitchDeck(\'' + sym + '\')" class="' + link + '" title="Rebuild with the latest research and a fresh price">Regenerate</button>' + built)
+    } else {
+        pdkSetBox('<button onclick="requestPitchDeck(\'' + sym + '\')" class="' + btn + '"><i class="fas fa-file-pdf mr-1"></i>Pitch Deck</button>')
+    }
+}
+
+async function requestPitchDeck(symbol) {
+    try {
+        const response = await researchFetch('/pitch-deck/' + encodeURIComponent(symbol) + '/request', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
+        if (!response.ok) {
+            let msg = 'Could not request the pitch deck.'
+            try { msg = (await response.json()).error || msg } catch (e) { /* keep the generic message */ }
+            alert(msg)
+        }
+    } catch (error) {
+        alert('Failed to request the pitch deck.')
+    }
+    if (pitchDeckTimer) { clearTimeout(pitchDeckTimer); pitchDeckTimer = null }
+    await refreshPitchDeckBox(symbol)
+}
+
+function pdkLoadScript(src) {
+    return new Promise((resolve, reject) => {
+        const s = document.createElement('script')
+        s.src = src
+        s.onload = resolve
+        s.onerror = () => reject(new Error('Could not load ' + src))
+        document.head.appendChild(s)
+    })
+}
+
+async function pdkLoadPdfMake() {
+    if (typeof pdfMake !== 'undefined' && pdfMake.vfs) return
+    await pdkLoadScript(PITCH_PDFMAKE_URL)
+    await pdkLoadScript(PITCH_FONTS_URL)
+}
+
+async function downloadPitchDeck(symbol) {
+    const box = document.getElementById('pitch-deck-box')
+    const before = box ? box.innerHTML : ''
+    pdkSetBox('<span class="px-3 py-1.5 bg-teal-800 rounded"><i class="fas fa-spinner fa-spin mr-1"></i>Preparing PDF...</span>')
+    try {
+        const response = await researchFetch('/pitch-deck/' + encodeURIComponent(symbol) + '/data')
+        if (!response.ok) {
+            let msg = 'The pitch deck could not be loaded.'
+            try { msg = (await response.json()).error || msg } catch (e) { /* keep the generic message */ }
+            throw new Error(msg)
+        }
+        const data = await response.json()
+        await pdkLoadPdfMake()
+        const doc = buildPitchDeckDoc(data.deck)
+        const day = String((data.deck && data.deck.bundle && data.deck.bundle.price && data.deck.bundle.price.as_of) || data.generated_at || '').slice(0, 10)
+        pdfMake.createPdf(doc).download(symbol.toUpperCase() + '_Pitch_Deck' + (day ? '_' + day : '') + '.pdf')
+    } catch (e) {
+        alert('Pitch deck PDF failed: ' + (e && e.message ? e.message : e))
+    }
+    if (document.getElementById('pitch-deck-box')) await refreshPitchDeckBox(symbol)
+    else if (box) box.innerHTML = before
+}
+
+// ---- number and text helpers for the PDF ----
+function pdkNum(v) {
+    if (v === null || v === undefined || v === '') return null
+    const n = Number(v)
+    return isFinite(n) ? n : null
+}
+function pdkMoney(v, d) {
+    const n = pdkNum(v)
+    if (n === null) return 'n/a'
+    const dd = d === undefined ? 2 : d
+    return (n < 0 ? '-$' : '$') + Math.abs(n).toLocaleString('en-US', { minimumFractionDigits: dd, maximumFractionDigits: dd })
+}
+function pdkBig(v, d) {
+    const n = pdkNum(v)
+    if (n === null) return 'n/a'
+    const a = Math.abs(n), sign = n < 0 ? '-' : '', dd = d === undefined ? 1 : d
+    if (a >= 1e9) return sign + '$' + (a / 1e9).toFixed(dd) + 'B'
+    if (a >= 1e6) return sign + '$' + (a / 1e6).toFixed(dd) + 'M'
+    return pdkMoney(n, 0)
+}
+function pdkFrac(v, d) {
+    const n = pdkNum(v)
+    return n === null ? 'n/a' : (n * 100).toFixed(d === undefined ? 1 : d) + '%'
+}
+function pdkAuto(v, d) {
+    const n = pdkNum(v)
+    if (n === null) return 'n/a'
+    return (Math.abs(n) <= 1.5 ? n * 100 : n).toFixed(d === undefined ? 1 : d) + '%'
+}
+var PDK_MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']
+function pdkDate(s, long) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(s || ''))
+    if (!m) return String(s || '')
+    const name = PDK_MONTHS[Number(m[2]) - 1] || ''
+    return long ? name + ' ' + Number(m[3]) + ', ' + m[1] : name.slice(0, 3) + ' ' + Number(m[3]) + ', ' + m[1]
+}
+function pdkXml(s) {
+    return String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]))
+}
+function pdkInline(s) {
+    const out = []
+    String(s).split('**').forEach((p, i) => { if (p) out.push(i % 2 ? { text: p, bold: true } : { text: p }) })
+    return out.length ? out : [{ text: '' }]
+}
+function pdkParas(text) {
+    const out = []
+    const raw = String(text == null ? '' : text).replace(/\r/g, '').trim()
+    if (!raw || /^not covered by the research\.?$/i.test(raw)) return [{ text: 'Not covered by the research.', style: 'muted', margin: [0, 0, 0, 5] }]
+    raw.split(/\n\s*\n/).forEach(block => {
+        const lines = block.split('\n').map(l => l.trim()).filter(Boolean)
+        if (!lines.length) return
+        const bullet = /^([-*\u2022]|\d+[.)])\s+/
+        if (lines.every(l => bullet.test(l))) out.push({ ul: lines.map(l => ({ text: pdkInline(l.replace(bullet, '')) })), style: 'body', margin: [8, 0, 0, 5] })
+        else out.push({ text: pdkInline(lines.join(' ')), style: 'body', margin: [0, 0, 0, 5] })
+    })
+    return out
+}
+// A sub-heading always travels with the block that follows it, and a section heading with its first block, so nothing is stranded at the foot of a page.
+function pdkGlue(nodes) {
+    const out = []
+    for (let i = 0; i < nodes.length; i++) {
+        const nd = nodes[i]
+        if (nd && nd.style === 'h3' && i + 1 < nodes.length) { out.push({ unbreakable: true, stack: [nd, nodes[i + 1]] }); i++ }
+        else out.push(nd)
+    }
+    return out
+}
+function pdkSection(title, nodes) {
+    const glued = pdkGlue(nodes)
+    const head = [
+        { text: title.toUpperCase(), style: 'h2', margin: [0, 14, 0, 3] },
+        { canvas: [{ type: 'line', x1: 0, y1: 0, x2: 504, y2: 0, lineWidth: 1, lineColor: '#0f766e' }], margin: [0, 0, 0, 6] },
+    ]
+    return [{ unbreakable: true, stack: head.concat(glued.slice(0, 1)) }].concat(glued.slice(1))
+}
+function pdkSub(t) {
+    return { text: t, style: 'h3', margin: [0, 6, 0, 2], keepWithNext: true }
+}
+var PDK_LAYOUT = {
+    hLineWidth: (i, node) => (i <= 1 || i === node.table.body.length ? 0.8 : 0.3),
+    vLineWidth: () => 0,
+    hLineColor: (i) => (i <= 1 ? '#0f766e' : '#d4d4d4'),
+    paddingTop: () => 3, paddingBottom: () => 3, paddingLeft: () => 4, paddingRight: () => 4,
+}
+function pdkTable(head, rows, widths, style, left) {
+    const al = i => (i === 0 || (left || []).indexOf(i) >= 0 ? 'left' : 'right')
+    const cell = (c, i) => {
+        const o = c && typeof c === 'object' && !Array.isArray(c) ? c : { text: c === null || c === undefined ? 'n/a' : String(c) }
+        return Object.assign({ style: style || 'td', alignment: al(i) }, o)
+    }
+    const body = [head.map((h, i) => ({ text: h, style: 'th', alignment: al(i) }))].concat(rows.map(r => r.map(cell)))
+    return { table: { headerRows: 1, widths: widths, body: body }, layout: PDK_LAYOUT, margin: [0, 2, 0, 8], unbreakable: true }
+}
+// label / value / note rows for the valuation blocks
+function pdkKV(rows) {
+    return pdkTable(['', 'Value', 'How it is worked out'], rows.map(r => [{ text: r[0], bold: !!r[3] }, { text: r[1], bold: !!r[3] }, { text: r[2] || '', alignment: 'left', style: 'muted' }]), [170, 78, '*'], undefined, [2])
+}
+
+// ---- charts (SVG, drawn into the PDF) ----
+var PDK_BLUE = '#257de0', PDK_ORANGE = '#f47230', PDK_INK = '#191919', PDK_GREY = '#666666', PDK_GRID = '#e5e5e5'
+function pdkNiceStep(range, n) {
+    const raw = range / n, pow = Math.pow(10, Math.floor(Math.log10(raw)))
+    for (const m of [1, 2, 2.5, 5, 10]) if (m * pow >= raw) return m * pow
+    return 10 * pow
+}
+function pdkBarSvg(o) {
+    const W = o.width || 504, H = o.height || 170, L = 46, R = 14, T = (o.series.length > 1 || o.ref) ? 24 : 12, B = 22
+    const vals = [], fmt = o.fmt || (v => String(v))
+    o.series.forEach(s => s.values.forEach(v => { if (pdkNum(v) !== null) vals.push(pdkNum(v)) }))
+    if (o.ref) vals.push(o.ref.value)
+    let max = Math.max.apply(null, vals.concat([0])), min = Math.min.apply(null, vals.concat([0]))
+    const step = pdkNiceStep((max - min) || 1, 4)
+    max = Math.ceil(max / step - 1e-9) * step
+    min = Math.floor(min / step + 1e-9) * step
+    const pw = W - L - R, ph = H - T - B
+    const y = v => T + ph - ((v - min) / (max - min)) * ph
+    let g = ''
+    for (let t = min; t <= max + step / 1000; t += step) {
+        g += '<line x1="' + L + '" x2="' + (W - R) + '" y1="' + y(t).toFixed(1) + '" y2="' + y(t).toFixed(1) + '" stroke="' + (Math.abs(t) < step / 1000 ? '#a3a3a3' : PDK_GRID) + '" stroke-width="' + (Math.abs(t) < step / 1000 ? 1 : 0.6) + '"/>'
+        g += '<text x="' + (L - 5) + '" y="' + (y(t) + 3).toFixed(1) + '" font-size="8" text-anchor="end" fill="' + PDK_GREY + '" font-family="Roboto">' + pdkXml(fmt(t)) + '</text>'
+    }
+    const n = o.labels.length, gw = pw / n, k = o.series.length
+    const bw = Math.max(3, Math.min(16, (gw * 0.7) / k - 2))
+    o.labels.forEach((lab, i) => {
+        const gx = L + gw * i + gw / 2
+        g += '<text x="' + gx.toFixed(1) + '" y="' + (H - 7) + '" font-size="8" text-anchor="middle" fill="' + PDK_GREY + '" font-family="Roboto">' + pdkXml(lab) + '</text>'
+        o.series.forEach((s, j) => {
+            const v = pdkNum(s.values[i])
+            if (v === null) return
+            const x = gx - (k * (bw + 2) - 2) / 2 + j * (bw + 2)
+            const y0 = y(0), y1 = y(v), top = Math.min(y0, y1), h = Math.max(1, Math.abs(y1 - y0))
+            g += '<rect x="' + x.toFixed(1) + '" y="' + top.toFixed(1) + '" width="' + bw.toFixed(1) + '" height="' + h.toFixed(1) + '" rx="2" fill="' + s.color + '"/>'
+            if (i === n - 1) g += '<text x="' + (x + bw / 2).toFixed(1) + '" y="' + (v >= 0 ? top - 3 : top + h + 9).toFixed(1) + '" font-size="8" font-weight="bold" text-anchor="middle" fill="' + PDK_INK + '" font-family="Roboto">' + pdkXml(fmt(v)) + '</text>'
+        })
+    })
+    if (o.ref) {
+        const ry = y(o.ref.value)
+        g += '<line x1="' + L + '" x2="' + (W - R) + '" y1="' + ry.toFixed(1) + '" y2="' + ry.toFixed(1) + '" stroke="' + PDK_INK + '" stroke-width="1.2" stroke-dasharray="5,3"/>'
+    }
+    let lx = L
+    o.series.forEach(s => {
+        if (o.series.length < 2) return
+        g += '<rect x="' + lx + '" y="5" width="9" height="9" rx="2" fill="' + s.color + '"/><text x="' + (lx + 13) + '" y="13" font-size="8.5" fill="' + PDK_INK + '" font-family="Roboto">' + pdkXml(s.name) + '</text>'
+        lx += 24 + s.name.length * 4.6
+    })
+    if (o.ref) g += '<line x1="' + lx + '" x2="' + (lx + 16) + '" y1="9.5" y2="9.5" stroke="' + PDK_INK + '" stroke-width="1.2" stroke-dasharray="5,3"/><text x="' + (lx + 20) + '" y="13" font-size="8.5" fill="' + PDK_INK + '" font-family="Roboto">' + pdkXml(o.ref.label) + '</text>'
+    return '<svg xmlns="http://www.w3.org/2000/svg" width="' + W + '" height="' + H + '" viewBox="0 0 ' + W + ' ' + H + '">' + g + '</svg>'
+}
+
+// One decimal for scoresheet scores; whole numbers stay whole for the anti-fragile total.
+function pdkScore1(v) {
+    const n = pdkNum(v)
+    return n === null ? 'n/a' : n.toFixed(1)
+}
+function pdkScore(v) {
+    const n = pdkNum(v)
+    return n === null ? 'n/a' : (Number.isInteger(n) ? String(n) : n.toFixed(1))
+}
+// Actual bars up to and including the base year, then one line per growth case from the base year out. Cases are named at the line ends.
+function pdkProjSvg(o) {
+    const W = 504, H = 210, L = 46, R = 112, T = 26, B = 22
+    const nh = o.hist.length, nf = o.future.length, n = nh + nf, fmt = o.fmt
+    const vals = [0]
+    o.hist.forEach(h => { if (pdkNum(h.value) !== null) vals.push(h.value) })
+    o.lines.forEach(l => l.values.forEach(v => vals.push(v)))
+    let max = Math.max.apply(null, vals), min = Math.min.apply(null, vals)
+    const step = pdkNiceStep((max - min) || 1, 4)
+    max = Math.ceil(max / step - 1e-9) * step
+    min = Math.floor(min / step + 1e-9) * step
+    const pw = W - L - R, ph = H - T - B, gw = pw / n
+    const x = i => L + gw * i + gw / 2
+    const y = v => T + ph - ((v - min) / (max - min)) * ph
+    let g = ''
+    for (let t = min; t <= max + step / 1000; t += step) {
+        const zero = Math.abs(t) < step / 1000
+        g += '<line x1="' + L + '" x2="' + (L + pw) + '" y1="' + y(t).toFixed(1) + '" y2="' + y(t).toFixed(1) + '" stroke="' + (zero ? '#a3a3a3' : PDK_GRID) + '" stroke-width="' + (zero ? 1 : 0.6) + '"/>'
+        g += '<text x="' + (L - 5) + '" y="' + (y(t) + 3).toFixed(1) + '" font-size="8" text-anchor="end" fill="' + PDK_GREY + '" font-family="Roboto">' + pdkXml(fmt(t)) + '</text>'
+    }
+    const bw = Math.max(3, Math.min(16, gw * 0.62))
+    o.hist.concat(o.future.map(f => ({ label: f, value: null }))).forEach((h, i) => {
+        g += '<text x="' + x(i).toFixed(1) + '" y="' + (H - 7) + '" font-size="7.5" text-anchor="middle" fill="' + PDK_GREY + '" font-family="Roboto">' + pdkXml(h.label) + '</text>'
+        if (i < nh && pdkNum(h.value) !== null) {
+            const y0 = y(0), y1 = y(h.value), top = Math.min(y0, y1)
+            g += '<rect x="' + (x(i) - bw / 2).toFixed(1) + '" y="' + top.toFixed(1) + '" width="' + bw.toFixed(1) + '" height="' + Math.max(1, Math.abs(y1 - y0)).toFixed(1) + '" rx="2" fill="' + PDK_BLUE + '"/>'
+        }
+    })
+    const xb = L + gw * nh
+    g += '<line x1="' + xb.toFixed(1) + '" x2="' + xb.toFixed(1) + '" y1="' + (T - 4) + '" y2="' + (T + ph) + '" stroke="#a3a3a3" stroke-width="0.8" stroke-dasharray="3,3"/>'
+    g += '<text x="' + (xb + 5).toFixed(1) + '" y="' + (T - 7) + '" font-size="8" fill="' + PDK_GREY + '" font-family="Roboto">Projected</text>'
+    g += '<rect x="' + L + '" y="5" width="9" height="9" rx="2" fill="' + PDK_BLUE + '"/><text x="' + (L + 13) + '" y="13" font-size="8.5" fill="' + PDK_INK + '" font-family="Roboto">' + pdkXml(o.histName) + '</text>'
+    const ends = []
+    o.lines.forEach(l => {
+        let pts = ''
+        l.values.forEach((v, k) => { pts += (k ? ' ' : '') + x(nh - 1 + k).toFixed(1) + ',' + y(v).toFixed(1) })
+        g += '<polyline points="' + pts + '" fill="none" stroke="' + l.color + '" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>'
+        o.marks.forEach(k => { g += '<circle cx="' + x(nh - 1 + k).toFixed(1) + '" cy="' + y(l.values[k]).toFixed(1) + '" r="3" fill="' + l.color + '" stroke="#ffffff" stroke-width="1.5"/>' })
+        ends.push({ l: l, y: y(l.values[nf]) })
+    })
+    ends.sort((a, b) => a.y - b.y)
+    for (let i = 1; i < ends.length; i++) if (ends[i].y - ends[i - 1].y < 11) ends[i].y = ends[i - 1].y + 11
+    ends.forEach(e => {
+        const lx = x(n - 1) + 9
+        g += '<line x1="' + lx.toFixed(1) + '" x2="' + (lx + 8).toFixed(1) + '" y1="' + e.y.toFixed(1) + '" y2="' + e.y.toFixed(1) + '" stroke="' + e.l.color + '" stroke-width="2.5" stroke-linecap="round"/>'
+        g += '<text x="' + (lx + 12).toFixed(1) + '" y="' + (e.y + 3).toFixed(1) + '" font-size="8.5" fill="' + PDK_INK + '" font-family="Roboto">' + pdkXml(e.l.name) + '  <tspan font-weight="bold">' + pdkXml(fmt(e.l.values[nf])) + '</tspan></text>'
+    })
+    return '<svg xmlns="http://www.w3.org/2000/svg" width="' + W + '" height="' + H + '" viewBox="0 0 ' + W + ' ' + H + '">' + g + '</svg>'
+}
+
+
+var PDK_TRIM_REASON = 'We trim large growth estimates to stay conservative: extreme growth rates come with high variance, so growth above 20% counts at 20% plus a quarter of the excess.'
+var PDK_TRIM_SHORT = 'We trim large growth estimates to stay conservative, because extreme growth rates come with high variance.'
+var PDK_BASE_EDGE = 'Our foundational edge is independent research: we do the work ourselves and put in the effort to follow this company closely, rather than relying on consensus views.'
+
+// Where free cash flow has to get to for each growth case, and what that means for earnings per share.
+function pdkProjection(fin, v, scen) {
+    const cases = ['Pessimistic', 'Standard', 'Optimistic'].map(l => scen.filter(s => s.label === l)[0]).filter(Boolean)
+    const base = fin[0]
+    if (!base || pdkNum(base.fcf) === null || cases.length < 2 || !isFinite(Number(base.fiscal_year))) return []
+    const fy0 = Number(base.fiscal_year), f0 = pdkNum(base.fcf) / 1e9, eps0 = v ? pdkNum(v.eps_used) : null
+    const colors = { Pessimistic: PDK_ORANGE, Standard: PDK_INK, Optimistic: '#008a17' }
+    const grow = (x0, g, k) => x0 * Math.pow(1 + Number(g), k)
+    const lines = cases.map(s => ({ name: s.label + ' ' + pdkFrac(s.fgr, 1), color: colors[s.label], values: [0, 1, 2, 3, 4, 5].map(k => grow(f0, s.fgr, k)) }))
+    const hist = fin.slice(0, 8).reverse().map(r => ({ label: String(r.fiscal_year), value: pdkNum(r.fcf) === null ? null : pdkNum(r.fcf) / 1e9 }))
+    const bn = x => '$' + (Math.abs(x) >= 10 ? x.toFixed(0) : x.toFixed(1)) + 'B'
+    const head = ['Growth case', 'Growth rate', 'FCF in 3 years (FY' + (fy0 + 3) + ')', 'FCF in 5 years (FY' + (fy0 + 5) + ')']
+    if (eps0 !== null) head.push('EPS in 5 years', 'EPS in 10 years')
+    const rows = cases.map(s => {
+        const r = [s.label, pdkFrac(s.fgr, 2), pdkBig(grow(f0, s.fgr, 3) * 1e9, 1), pdkBig(grow(f0, s.fgr, 5) * 1e9, 1)]
+        if (eps0 !== null) r.push(pdkMoney(grow(eps0, s.fgr, 5)), pdkMoney(grow(eps0, s.fgr, 10)))
+        return r
+    })
+    const out = [pdkSub('What the growth rates require')]
+    out.push({ unbreakable: true, stack: [{ svg: pdkProjSvg({ hist: hist, histName: 'Actual free cash flow', future: [1, 2, 3, 4, 5].map(k => String(fy0 + k)), lines: lines, marks: [3, 5], fmt: bn }), width: 504, margin: [0, 0, 0, 2] }] })
+    out.push({ text: 'Starting from FY' + fy0 + ' actuals (free cash flow ' + pdkBig(f0 * 1e9, 2) + (eps0 !== null ? ', EPS ' + pdkMoney(eps0) : '') + '), each line shows where free cash flow has to be if it grows at that case\'s rate. The dots mark years 3 and 5. The valuation only works if earnings and cash flow grow at about these rates; the share count is assumed unchanged.', style: 'muted', margin: [0, 0, 0, 4] })
+    out.push(pdkTable(head, rows, ['*', 58, 88, 88].concat(eps0 !== null ? [62, 66] : [])))
+    return out
+}
+
+// ---- the PDF itself, in the order of the pitch deck template ----
+function buildPitchDeckDoc(deck) {
+    const nar = deck.narrative || {}, b = deck.bundle || {}, v = b.valuation || null
+    const tk = String(deck.ticker || b.ticker || '').toUpperCase()
+    const name = b.name || tk
+    const px = b.price || {}
+    const cur = pdkNum(px.current_price)
+    const fin = (b.financials || []).filter(r => r && r.fiscal_year).slice(0, 10)       // newest first, as stored
+    const n = (sec, key) => (nar[sec] && nar[sec][key]) || ''
+    const priceNote = px.source === 'Yahoo Finance'
+        ? 'Yahoo Finance, ' + (px.as_of || '')
+        : (cur !== null ? 'saved with the valuation on ' + pdkDate(px.as_of) + '; live quote unavailable' : '')
+    const buy = v ? pdkNum(v.blended_buy_price) : null
+    const content = []
+
+    // title block, logo top right
+    const logo = b.logo && b.logo.png_base64 ? 'data:image/png;base64,' + b.logo.png_base64 : null
+    const titleStack = [
+        { text: pdkDate(deck.generated_at, true), style: 'muted' },
+        { text: name + ' (' + tk + ') Pitch Deck', style: 'title', margin: [0, 4, 0, 4] },
+        { text: 'By: Rob Page', style: 'body' },
+        { text: [{ text: 'Current Market Price: ', bold: true }, cur !== null ? pdkMoney(cur) : 'n/a', { text: priceNote ? '   (' + priceNote + ')' : '', style: 'muted' }], style: 'body', margin: [0, 2, 0, 0] },
+    ]
+    content.push({ columns: logo ? [{ width: '*', stack: titleStack }, { width: 76, image: 'logo', fit: [76, 76], alignment: 'right' }] : [{ width: '*', stack: titleStack }], margin: [0, 0, 0, 10] })
+
+    // at a glance
+    const q5 = b.quick_five, ss = b.scoresheet, af = b.anti_fragile
+    const passTxt = (x) => (x === null || x === undefined ? { text: 'n/a' } : { text: Number(x) ? 'Pass' : 'Fail', color: Number(x) ? '#008a17' : '#ec4647', bold: true })
+    content.push(pdkTable(['Price now', 'Buy price', 'Sticker price', 'Wheel ceiling', 'Quick-5', 'Scoresheet', 'Anti-fragile'], [[
+        { text: pdkMoney(cur), bold: true }, pdkMoney(buy), pdkMoney(v && v.blended_sticker), pdkMoney(v && v.rop_wheel_ceiling),
+        passTxt(q5 ? q5.overall_pass : null),
+        ss ? (String(ss.grade || '') + (ss.total_pct !== undefined && ss.total_pct !== null ? '  ' + pdkAuto(ss.total_pct, 0) : '')).trim() || 'n/a' : 'n/a',
+        af && af.total_score !== undefined && af.total_score !== null ? pdkScore(af.total_score) : 'n/a',
+    ]], ['*', '*', '*', '*', 50, '*', 60]))
+    if (cur !== null && buy) {
+        const over = (cur / buy - 1) * 100
+        const ceil = v ? pdkNum(v.rop_wheel_ceiling) : null
+        const status = cur <= buy
+            ? { text: 'ON SALE: the price is at or below the blended buy price of ' + pdkMoney(buy) + '.', color: '#008a17', bold: true }
+            : { text: 'Not yet at the buy price: the stock trades ' + over.toFixed(0) + '% above the blended buy price of ' + pdkMoney(buy) + '; it would have to fall to that price.' + (ceil !== null && cur <= ceil ? ' It is below the Wheel ceiling of ' + pdkMoney(ceil) + '.' : ''), color: '#9a3412', bold: true }
+        content.push(Object.assign({ style: 'body', margin: [0, 0, 0, 4] }, status))
+    }
+    const chk = b.valuation_check
+    if (!v) content.push({ text: 'Valuation figures are unavailable for this deck' + (b.valuation_error ? ' (' + b.valuation_error + ')' : '') + '.', style: 'muted' })
+    else if (chk && chk.matches_saved === false) content.push({ text: 'The valuation figures were recomputed from the stored inputs and differ from the saved valuation by ' + chk.delta_pct + '% (saved buy price ' + pdkMoney(chk.saved_blended_buy) + ', ' + pdkDate(chk.saved_valuation_date) + '). Re-run the valuation to bring the website in line.', style: 'muted' })
+
+    // CONCLUSION
+    const scen = v && Array.isArray(v.scenarios) ? v.scenarios : []
+    const conc = pdkParas(n('conclusion', 'state'))
+        .concat([pdkSub('Valuation assumptions')]).concat(pdkParas(n('conclusion', 'valuation_assumptions')))
+    if (scen.length) {
+        const rows = scen.map(s => {
+            const bp = pdkNum(s.blended_buy_price)
+            return [String(s.label || '') + (s.label === 'Untrimmed' ? ' (our estimate, not trimmed)' : ''), pdkFrac(s.fgr, 2), pdkMoney(s.dfe_buy_price), { text: pdkMoney(bp), bold: true }, cur !== null && bp ? ((cur / bp - 1) * 100).toFixed(0) + '% above' : 'n/a']
+        })
+        conc.push(pdkTable(['Growth case', 'Growth rate (FGR)', 'DFE buy price', 'Blended buy price', 'Price now vs buy price'], rows, ['*', 80, 80, 90, 100]))
+        if (v.fgr_trimmed) conc.push({ text: PDK_TRIM_REASON + ' Our untrimmed estimate is shown for reference.', style: 'muted', margin: [0, 0, 0, 6] })
+    }
+    conc.push(pdkSub('The opportunity')); conc.push.apply(conc, pdkParas(n('conclusion', 'opportunity')))
+    content.push.apply(content, pdkSection('Overview', conc))
+
+    // WHY INTERESTING
+    const why = [pdkSub('Guru Investors')].concat(pdkParas(n('why_interesting', 'gurus')))
+    const gurus = (b.guru_holdings || []).slice(0, 8)
+    if (gurus.length) why.push(pdkTable(['Guru', '% of portfolio', 'Implied buy price', 'Versus price now', 'Latest activity', 'Filed'], gurus.map(g => {
+        const ip = pdkNum(g.implied_price)
+        return [g.guru_name || '', pdkAuto(g.pct_of_portfolio, 1), pdkMoney(ip), cur !== null && ip !== null ? (ip > cur ? 'Underwater by ' + ((1 - cur / ip) * 100).toFixed(0) + '%' : 'In profit ' + ((cur / ip - 1) * 100).toFixed(0) + '%') : 'n/a', { text: g.activity || '', alignment: 'left' }, pdkDate(g.filing_date)]
+    }), ['*', 62, 66, 84, 70, 62], undefined, [4]))
+    const edgeRaw = String(n('why_interesting', 'edge') || '').trim()
+    const noEdge = !edgeRaw || /^not covered by the research\.?$/i.test(edgeRaw)
+    why.push(pdkSub('Where the analysis has an edge')); why.push.apply(why, pdkParas(noEdge ? PDK_BASE_EDGE : edgeRaw))
+    content.push.apply(content, pdkSection('Why this company is interesting', why))
+
+    // SIMPLE AND PREDICTABLE
+    content.push.apply(content, pdkSection('Simple and predictable', [pdkSub('How it makes money')].concat(pdkParas(n('simple_predictable', 'how_it_makes_money')), [pdkSub('The industry')], pdkParas(n('simple_predictable', 'industry')), [pdkSub('The cycle')], pdkParas(n('simple_predictable', 'cycle')))))
+
+    // DOMINANT MARKET POSITION
+    const dom = pdkParas(n('dominant_position', 'summary'))
+    const comps = (nar.dominant_position && nar.dominant_position.competitors) || []
+    if (comps.length) dom.push(pdkTable(['Competitor', 'How it compares'], comps.map(c => [c.name, { text: c.comparison, alignment: 'left' }]), [110, '*'], undefined, [1]))
+    content.push.apply(content, pdkSection('Dominant market position', dom))
+
+    content.push.apply(content, pdkSection('Large barrier to entry', [pdkSub('Moats')].concat(pdkParas(n('barrier_to_entry', 'moats')), [pdkSub('Intrinsic strengths')], pdkParas(n('barrier_to_entry', 'intrinsic')))))
+    content.push.apply(content, pdkSection('Management is talented and has integrity', [pdkSub('Track record')].concat(pdkParas(n('management', 'track_record')), [pdkSub('Integrity')], pdkParas(n('management', 'integrity')), [pdkSub('Ownership')], pdkParas(n('management', 'ownership')))))
+
+    // HIGH ROIC
+    const roic = pdkParas(n('returns_on_capital', 'trend'))
+    if (fin.length) {
+        const chron = fin.slice().reverse()
+        roic.push({ unbreakable: true, stack: [pdkSub('Return on invested capital, by fiscal year'), { svg: pdkBarSvg({ labels: chron.map(r => String(r.fiscal_year)), series: [{ name: 'ROIC', values: chron.map(r => (pdkNum(r.roic) === null ? null : pdkNum(r.roic) * 100)), color: PDK_BLUE }], ref: { value: 10, label: '10% minimum' }, fmt: x => Math.round(x) + '%', height: 160 }), width: 504, margin: [0, 0, 0, 4] }] })
+        roic.push({ unbreakable: true, stack: [pdkSub('Revenue and free cash flow, by fiscal year'), { svg: pdkBarSvg({ labels: chron.map(r => String(r.fiscal_year)), series: [{ name: 'Revenue', values: chron.map(r => (pdkNum(r.revenue) === null ? null : pdkNum(r.revenue) / 1e9)), color: PDK_BLUE }, { name: 'Free cash flow', values: chron.map(r => (pdkNum(r.fcf) === null ? null : pdkNum(r.fcf) / 1e9)), color: PDK_ORANGE }], fmt: x => '$' + (Math.abs(x) >= 10 ? x.toFixed(0) : x.toFixed(1)) + 'B', height: 170 }), width: 504, margin: [0, 0, 0, 4] }] })
+        const yr = [{ text: '', style: 'th' }].concat(fin.map(r => String(r.fiscal_year)))
+        const row = (label, f) => [label].concat(fin.map(f))
+        roic.push(pdkTable(yr.map(y => (typeof y === 'string' ? y : '')), [
+            row('ROIC', r => pdkFrac(r.roic, 0)), row('Operating margin', r => pdkFrac(r.operating_margin, 0)), row('FCF margin', r => pdkFrac(r.fcf_margin, 0)),
+            row('Revenue', r => pdkBig(r.revenue)), row('Net income', r => pdkBig(r.net_income)), row('Free cash flow', r => pdkBig(r.fcf)),
+        ], [66].concat(fin.map(() => '*')), 'tdsmall'))
+        roic.push({ text: 'ROE and ROA are not part of the stored research data; ROIC, margins and cash flow are shown instead. Most recent year first.', style: 'muted' })
+    }
+    content.push.apply(content, pdkSection('High ROIC and returns on capital', roic))
+
+    // BALANCE SHEET
+    const bs = pdkParas(n('balance_sheet', 'strength'))
+    if (fin.length) {
+        const f6 = fin.slice(0, 6)
+        bs.push(pdkTable([''].concat(f6.map(r => String(r.fiscal_year))), [
+            ['Total debt'].concat(f6.map(r => pdkBig(r.total_debt))), ['Cash'].concat(f6.map(r => pdkBig(r.cash))),
+            ['Net cash (cash less debt)'].concat(f6.map(r => (pdkNum(r.cash) === null || pdkNum(r.total_debt) === null ? 'n/a' : pdkBig(pdkNum(r.cash) - pdkNum(r.total_debt))))),
+            ['Debt as years of FCF'].concat(f6.map(r => (pdkNum(r.total_debt) === null || !(pdkNum(r.fcf) > 0) ? 'n/a' : (pdkNum(r.total_debt) / pdkNum(r.fcf)).toFixed(1)))),
+        ], [120].concat(f6.map(() => '*'))))
+    }
+    content.push.apply(content, pdkSection('Strong balance sheet', bs))
+
+    content.push.apply(content, pdkSection('Event analysis', pdkParas(n('event_analysis', 'event'))))
+    content.push.apply(content, pdkSection('Exposure to PEST risk', [pdkSub('Political')].concat(pdkParas(n('pest', 'political')), [pdkSub('Economic')], pdkParas(n('pest', 'economic')), [pdkSub('Social')], pdkParas(n('pest', 'social')), [pdkSub('Technological')], pdkParas(n('pest', 'technological')))))
+
+    // VALUATION
+    const val = [pdkSub('Historical growth')].concat(pdkParas(n('valuation', 'historical_growth')), [pdkSub('Future growth estimate')], pdkParas(n('valuation', 'future_growth')), (v ? pdkProjection(fin, v, scen) : []), [pdkSub('Buy prices')], pdkParas(n('valuation', 'buy_prices')))
+    if (v) {
+        const fgrNote = v.fgr_trimmed ? 'Our estimate is ' + pdkFrac(v.fgr_raw, 2) + '; trimmed to ' + pdkFrac(v.fgr_used, 2) + ' to stay conservative, because extreme growth rates carry high variance' : 'Future growth rate used'
+        val.push(pdkSub('Margin of safety valuation'))
+        val.push(pdkKV([
+            ['Price now', pdkMoney(cur), px.as_of ? 'As of ' + px.as_of : ''],
+            ['EPS (FY' + v.fiscal_year + ', diluted)', pdkMoney(v.eps_used), 'Reported earnings per share'],
+            ['Future growth rate (FGR)', pdkFrac(v.fgr_used, 2), fgrNote],
+            ['Future EPS in 10 years', pdkMoney(v.future_eps), 'EPS grown at the FGR for 10 years'],
+            ['Future P/E', pdkNum(v.future_pe) === null ? 'n/a' : Number(v.future_pe).toFixed(1), 'FGR times 2, or the highest historic P/E if lower'],
+            ['Future value', pdkMoney(v.future_value), 'Future EPS times future P/E'],
+            ['Sticker price', pdkMoney(v.dfe_sticker), 'Future value discounted 10 years at 15%', true],
+            ['Buy price (50% margin of safety)', pdkMoney(v.dfe_buy_price), 'Half the sticker price', true],
+        ]))
+        val.push(pdkSub('Payback time valuation'))
+        val.push(pdkKV([
+            ['Free cash flow per share', pdkMoney(v.fcf_per_share), 'EPS times the average FCF ratio of ' + (pdkNum(v.avg_fcf_ratio) === null ? 'n/a' : Number(v.avg_fcf_ratio).toFixed(2))],
+            ['Future growth rate (FGR)', pdkFrac(v.fgr_used, 2), 'Same rate as above'],
+            ['Price that pays back in 8 years', pdkMoney(v.pbt_price), 'Eight years of FCF per share, growing at the FGR, added up', true],
+            ['Sticker equivalent', pdkMoney(v.pbt_sticker), 'Twice the payback price'],
+        ]))
+        const t = v.ten_cap_inputs || {}
+        val.push(pdkSub('Ten cap valuation (owner earnings)'))
+        val.push(pdkKV([
+            ['Operating cash flow (FY' + (t.fiscal_year || v.fiscal_year) + ')', pdkBig(t.operating_cash_flow, 2), 'From the cash flow statement'],
+            ['Less: maintenance capex', pdkBig(t.maintenance_capex, 2), pdkNum(t.maintenance_pct) === null ? '' : pdkFrac(t.maintenance_pct, 0) + ' of total capex' + (t.maintenance_source === 'default' ? ' (default: the 10-K gives no split)' : '')],
+            ['Plus: taxes', pdkBig(t.taxes, 2), 'Income tax provision'],
+            ['Owner earnings', pdkBig(t.owner_earnings, 2), 'Operating cash flow, less maintenance capex, plus taxes', true],
+            ['Shares outstanding', pdkNum(t.shares_outstanding) === null ? 'n/a' : (Number(t.shares_outstanding) / 1e6).toLocaleString('en-US', { minimumFractionDigits: 1, maximumFractionDigits: 1 }) + 'M', 'Diluted weighted average'],
+            ['Owner earnings per share', pdkMoney(t.owner_earnings_per_share), ''],
+            ['Ten cap buy price', pdkMoney(v.ten_cap_value), 'Owner earnings per share times 10 (a 10% return)', true],
+            ['Sticker equivalent', pdkMoney(v.ten_cap_sticker), 'Twice the ten cap price'],
+        ]))
+        val.push(pdkSub('Blended result'))
+        const w = v.weights || {}
+        val.push(pdkKV([
+            ['Method weights', 'DFE ' + pdkFrac(w.dfe, 0), 'Owner earnings ' + pdkFrac(w.owner_earnings, 0) + ', payback time ' + pdkFrac(w.payback_time, 0) + ' (' + (v.classification || '') + ')'],
+            ['Blended sticker price', pdkMoney(v.blended_sticker), '', true],
+            ['Blended buy price', pdkMoney(v.blended_buy_price), '', true],
+            ['Wheel ceiling', pdkMoney(v.rop_wheel_ceiling), '80% of the sticker price'],
+        ]))
+        const tr = v.tranches ? Object.keys(v.tranches) : []
+        if (tr.length) val.push(pdkTable(tr, [tr.map(k => pdkMoney(v.tranches[k]))], tr.map(() => '*'), 'tdsmall'))
+        if (Array.isArray(v.warnings) && v.warnings.length) {
+            val.push(pdkSub('Notes from the valuation tool'))
+            val.push({ ul: v.warnings.map(x => (/^FGR TRIMMED/i.test(String(x)) ? 'Growth rate trimmed: our estimate of ' + pdkFrac(v.fgr_raw, 2) + ' is above 20%, so ' + pdkFrac(v.fgr_used, 2) + ' is used (20% plus 25% of the excess). ' + PDK_TRIM_SHORT : String(x))), style: 'small', margin: [8, 0, 0, 6] })
+        }
+    }
+    content.push.apply(content, pdkSection('Valuation', val))
+
+    // APPENDIX
+    const app = []
+    if (q5) {
+        const lbl = [['understand_easily', 'Easy to understand', null], ['low_debt', 'Debt repayable from free cash flow', q5.debt_fcf_years === null || q5.debt_fcf_years === undefined ? '' : Number(q5.debt_fcf_years).toFixed(1) + ' years of FCF'],
+            ['roic_10pct', 'ROIC above 10%', q5.roic_avg === null || q5.roic_avg === undefined ? '' : 'average ' + pdkAuto(q5.roic_avg, 0)], ['fcf_50pct', 'Free cash flow at least half of earnings', q5.fcf_pct_earnings === null || q5.fcf_pct_earnings === undefined ? '' : pdkAuto(q5.fcf_pct_earnings, 0) + ' of earnings'],
+            ['understand_destroyers', 'Can name what would destroy it', null]]
+        app.push(pdkSub('Quick-5 checks'))
+        app.push(pdkTable(['Test', 'Result', 'Measured'], lbl.map(r => [r[1], passTxt(q5[r[0]]), { text: r[2] || '', alignment: 'left' }]).concat([[{ text: 'Overall', bold: true }, Object.assign(passTxt(q5.overall_pass), {}), '']]), ['*', 60, 150], undefined, [2]))
+    }
+    if (ss) {
+        const parts = [['understanding_score', 'Understanding'], ['moat_score', 'Moat'], ['management_score', 'Management'], ['options_liquidity_score', 'Options liquidity']].filter(p => ss[p[0]] !== undefined && ss[p[0]] !== null)
+        app.push(pdkSub('Scoresheet'))
+        app.push(pdkTable(parts.map(p => p[1]).concat(['Total', 'Grade', 'Fit']), [parts.map(p => pdkScore1(ss[p[0]])).concat([ss.total_pct === undefined || ss.total_pct === null ? 'n/a' : pdkAuto(ss.total_pct, 0), String(ss.grade || 'n/a'), String(ss.fit_rating || 'n/a')])], parts.map(() => '*').concat(['*', '*', '*'])))
+    }
+    const peers = (b.peer_comparisons || []).slice(0, 8)
+    if (peers.length) {
+        app.push(pdkSub('Peer comparison'))
+        app.push(pdkTable(['Peer', 'Year', 'Revenue', 'Operating margin', 'Avg ROIC (5 yr)', 'Net debt / FCF (3 yr)'], peers.map(p => [p.peer_ticker || '', String(p.fiscal_year || ''), pdkBig(p.revenue), pdkAuto(p.operating_margin, 0), pdkAuto(p.avg_roic_5yr, 0), pdkNum(p.net_debt_to_fcf_3yr) === null ? 'n/a' : Number(p.net_debt_to_fcf_3yr).toFixed(1)]), ['*', 40, 70, 80, 80, 90]))
+    }
+    const gaps = (Array.isArray(nar.gaps) ? nar.gaps : []).filter(g => !(noEdge && g === 'why_interesting.edge'))
+    app.push(pdkSub('Not covered by the research'))
+    app.push({ text: gaps.length ? gaps.join(', ') : 'Every section of this deck is supported by the research notes.', style: 'body', margin: [0, 0, 0, 5] })
+    const notes = (deck.notes_used || []).map(x => x.doc_type + (x.filing_date ? ' ' + x.filing_date : '') + (x.truncated ? ' (excerpt)' : ''))
+    app.push(pdkSub('How this deck was made'))
+    app.push({ text: 'The written sections were drafted by ' + (Object.keys(deck.models || {}).join(', ') || 'the research AI') + ' from these research notes only: ' + (notes.join('; ') || 'n/a') + '. The numbers are computed from SEC filings and the valuation tool, not by the AI. This is research, not investment advice.', style: 'small' })
+    content.push.apply(content, pdkSection('Appendix', app))
+
+    const doc = {
+        pageSize: 'LETTER', pageMargins: [54, 54, 54, 60], content: content,
+        footer: (page, pages) => ({ columns: [{ text: name + ' Pitch Deck  |  ' + pdkDate(deck.generated_at), style: 'muted', margin: [54, 0, 0, 0] }, { text: page + ' / ' + pages, style: 'muted', alignment: 'right', margin: [0, 0, 54, 0] }] }),
+        defaultStyle: { font: 'Roboto', fontSize: 10, color: PDK_INK, lineHeight: 1.2 },
+        styles: {
+            title: { fontSize: 20, bold: true, color: '#0f766e' }, h2: { fontSize: 12, bold: true, color: '#0f766e' }, h3: { fontSize: 10.5, bold: true },
+            body: { fontSize: 10 }, small: { fontSize: 8.5, color: PDK_GREY }, muted: { fontSize: 8.5, color: PDK_GREY, italics: false },
+            th: { fontSize: 8.5, bold: true, color: PDK_GREY }, td: { fontSize: 9 }, tdsmall: { fontSize: 8 },
+        },
+    }
+    if (logo) doc.images = { logo: logo }
+    return doc
+}
+
 function renderOverviewTab(data) {
     const container = document.getElementById('research-overview-tab')
     const { company, quick_five, valuation, scoresheet, anti_fragile } = data
     
-    let html = '<div class="space-y-6">'
+    let html = '<div class="space-y-6"><div id="research-model-note" hidden></div>'
+    setTimeout(() => loadResearchModelNote(company && company.symbol), 0)
+    setTimeout(() => mountPitchDeckButton(company && company.symbol), 0)
     
     // Quick-Five Section
     if (quick_five) {
