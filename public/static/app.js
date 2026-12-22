@@ -10307,11 +10307,11 @@ function pdkProjection(fin, v, scen) {
     const out = [pdkSub('What the growth rates require')]
     out.push({ text: 'Starting from FY' + fy0 + ' actuals (' + kinds.map(kd => kd.title.toLowerCase() + ' ' + pdkBig(kd.x0 * 1e9, 2)).join(', ') + (eps0 !== null ? ', EPS ' + pdkMoney(eps0) : '') + '), each line shows where revenue has to be if it grows at that case\'s rate; the table adds free cash flow and EPS. The dots mark years 3 and 5. The valuation only works if earnings and cash flow grow at about these rates. Revenue and free cash flow use the same rates, which assumes margins hold; the share count is assumed unchanged.', style: 'muted', margin: [0, 0, 0, 4] })
     kinds.filter(kd => kd.show).forEach(kd => {
-        out.push({ unbreakable: true, stack: [{ text: kd.title, style: 'h3', margin: [0, 2, 0, 1] }, { svg: pdkProjSvg(kd.chart), width: 504, margin: [0, 0, 0, 4] }] })
+        out.push({ text: kd.title, style: 'h3', margin: [0, 2, 0, 1] }, { svg: pdkProjSvg(kd.chart), width: 504, margin: [0, 0, 0, 4] })
     })
     const nc = head.length, fixed = 58 + 44, per = Math.floor((504 - fixed) / (nc - 2))
     out.push(pdkTable(head, rows, ['*', 44].concat(new Array(nc - 2).fill(per))))
-    return out
+    return [{ unbreakable: true, stack: out }]
 }
 
 // The price history chart, the list of falls of 25% or more, and how often the price has been at or below the buy price.
@@ -10326,17 +10326,18 @@ function pdkPriceHistory(ph, v, cur) {
         { name: 'Buy price', value: buy, color: '#008a17' },
     ]
     const out = [pdkSub('Price history against our prices')]
-    out.push({ unbreakable: true, stack: [{ svg: pdkPriceSvg({ series: series, levels: levels, drops: drops }), width: 504, margin: [0, 0, 0, 2] }] })
+    out.push({ svg: pdkPriceSvg({ series: series, levels: levels, drops: drops }), width: 504, margin: [0, 0, 0, 2] })
     const first = series[0][0], last = series[series.length - 1][0]
     const atBuy = buy !== null ? series.filter(p => p[1] <= buy).length : null
     let cap = 'Weekly closing prices, ' + pdkDate(first) + ' to ' + pdkDate(last) + (ph.source ? ' (' + ph.source + ')' : '') + '. Shaded bands are falls of 25% or more from a peak to the low.'
     if (atBuy !== null) cap += atBuy ? ' The price closed at or below today\'s buy price in ' + atBuy + ' of ' + series.length + ' weeks.' : ' The price has not closed at or below today\'s buy price in this period.'
     out.push({ text: cap, style: 'muted', margin: [0, 0, 0, 4] })
+    const head = [{ unbreakable: true, stack: out.splice(0, out.length) }]
     if (drops.length) {
         const rows = drops.slice().reverse().map(d => [pdkDate(d.peakDate), pdkMoney(d.peak), pdkDate(d.troughDate), pdkMoney(d.trough), { text: '-' + (d.drop * 100).toFixed(0) + '%', bold: true }, d.recovered ? pdkDate(d.recovered) : 'Not yet'])
-        out.push(pdkTable(['Peak', 'Peak price', 'Low', 'Low price', 'Fall', 'Back above peak'], rows, ['*', 70, '*', 70, 50, 90]))
-    } else out.push({ text: 'The price has not fallen 25% or more from a peak in this period.', style: 'muted', margin: [0, 0, 0, 6] })
-    return out
+        head.push(pdkTable(['Peak', 'Peak price', 'Low', 'Low price', 'Fall', 'Back above peak'], rows, ['*', 70, '*', 70, 50, 90]))
+    } else head.push({ text: 'The price has not fallen 25% or more from a peak in this period.', style: 'muted', margin: [0, 0, 0, 6] })
+    return head
 }
 
 // Where today's price sits on the curve of buy price against growth rate, in words and as a chart.
@@ -10365,10 +10366,11 @@ function pdkImplied(curve, v, cur, scen, base) {
         if (rev0 !== null && isFinite(Number(base.fiscal_year))) t += ' Growing that fast would take revenue from ' + pdkBig(rev0, 1) + ' in FY' + base.fiscal_year + ' to about ' + pdkBig(rev0 * Math.pow(1 + implied, 5), 1) + ' by FY' + (Number(base.fiscal_year) + 5) + '.'
     } else if (cur > pts[pts.length - 1][1]) t = 'Today\'s price is above the buy price at every growth rate we tested, up to ' + Math.round(pts[pts.length - 1][0] * 100) + '% a year.'
     else t = 'Today\'s price is below the buy price at every growth rate we tested, down to ' + Math.round(pts[0][0] * 100) + '% a year.'
-    out.push({ text: t, margin: [0, 0, 0, 4] })
-    out.push({ unbreakable: true, stack: [{ svg: pdkImpliedSvg({ points: shown, price: cur, implied: implied, cases: cases }), width: 504, margin: [0, 0, 0, 2] }] })
-    out.push({ text: 'The curve is the blended buy price at each growth rate' + (curve.source ? ' (' + curve.source + ')' : '') + '. Growth rates are the ones used in the valuation, after our trim of large estimates. Where the curve meets the price line is the growth the current price needs.', style: 'muted', margin: [0, 0, 0, 6] })
-    return out
+    const blk = [out.pop()]
+    blk.push({ text: t, margin: [0, 0, 0, 4] })
+    blk.push({ svg: pdkImpliedSvg({ points: shown, price: cur, implied: implied, cases: cases }), width: 504, margin: [0, 0, 0, 2] })
+    blk.push({ text: 'The curve is the blended buy price at each growth rate' + (curve.source ? ' (' + curve.source + ')' : '') + '. Growth rates are the ones used in the valuation, after our trim of large estimates. Where the curve meets the price line is the growth the current price needs.', style: 'muted', margin: [0, 0, 0, 6] })
+    return [{ unbreakable: true, stack: blk }]
 }
 
 // ---- the PDF itself, in the order of the pitch deck template ----
