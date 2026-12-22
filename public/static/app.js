@@ -10161,33 +10161,213 @@ function pdkProjSvg(o) {
     return '<svg xmlns="http://www.w3.org/2000/svg" width="' + W + '" height="' + H + '" viewBox="0 0 ' + W + ' ' + H + '">' + g + '</svg>'
 }
 
+// Peak-to-trough falls of at least `minDrop` (a fraction) in a series of [date, close]; an episode ends when the price gets back above its old peak.
+function pdkDrawdowns(series, minDrop) {
+    const out = []
+    let peak = -1, peakI = 0, cur = null
+    series.forEach((pt, i) => {
+        const c = pt[1]
+        if (c >= peak) {
+            if (cur) { cur.recovered = pt[0]; out.push(cur); cur = null }
+            peak = c; peakI = i
+        } else if (c <= peak * (1 - minDrop)) {
+            if (!cur) cur = { peakI: peakI, peak: peak, troughI: i, trough: c }
+            else if (c < cur.trough) { cur.trough = c; cur.troughI = i }
+        } else if (cur && c < cur.trough) { cur.trough = c; cur.troughI = i }
+    })
+    if (cur) { cur.recovered = null; out.push(cur) }
+    return out.map(e => ({ peakI: e.peakI, troughI: e.troughI, peakDate: series[e.peakI][0], troughDate: series[e.troughI][0], peak: e.peak, trough: e.trough, drop: 1 - e.trough / e.peak, recovered: e.recovered }))
+}
+// Price history with the buy price, sticker price and Wheel ceiling as lines, and falls of 25% or more shaded.
+function pdkPriceSvg(o) {
+    const W = 504, H = 230, L = 40, R = 104, T = 14, B = 22
+    const s = o.series, n = s.length
+    const levels = o.levels.filter(l => pdkNum(l.value) !== null)
+    const vals = s.map(p => p[1]).concat(levels.map(l => l.value))
+    let max = Math.max.apply(null, vals)
+    const step = pdkNiceStep(max, 5)
+    max = Math.ceil(max / step - 1e-9) * step
+    const pw = W - L - R, ph = H - T - B
+    const x = i => L + (pw * i) / (n - 1)
+    const y = v => T + ph - (v / max) * ph
+    let g = ''
+    for (let t = 0; t <= max + step / 1000; t += step) {
+        g += '<line x1="' + L + '" x2="' + (L + pw) + '" y1="' + y(t).toFixed(1) + '" y2="' + y(t).toFixed(1) + '" stroke="' + (t === 0 ? '#a3a3a3' : PDK_GRID) + '" stroke-width="' + (t === 0 ? 1 : 0.6) + '"/>'
+        g += '<text x="' + (L - 5) + '" y="' + (y(t) + 3).toFixed(1) + '" font-size="8" text-anchor="end" fill="' + PDK_GREY + '" font-family="Roboto">$' + t + '</text>'
+    }
+    let lastLabel = -99
+    s.forEach((p, i) => {
+        const yr = p[0].slice(0, 4), mo = p[0].slice(5, 7)
+        if (mo === '01' && (i === 0 || s[i - 1][0].slice(0, 4) !== yr) && i - lastLabel > 8) {
+            lastLabel = i
+            g += '<line x1="' + x(i).toFixed(1) + '" x2="' + x(i).toFixed(1) + '" y1="' + (T + ph) + '" y2="' + (T + ph + 3) + '" stroke="#a3a3a3" stroke-width="0.6"/>'
+            g += '<text x="' + x(i).toFixed(1) + '" y="' + (H - 7) + '" font-size="7.5" text-anchor="middle" fill="' + PDK_GREY + '" font-family="Roboto">' + yr + '</text>'
+        }
+    })
+    o.drops.forEach(d => {
+        g += '<rect x="' + x(d.peakI).toFixed(1) + '" y="' + T + '" width="' + Math.max(2, x(d.troughI) - x(d.peakI)).toFixed(1) + '" height="' + ph + '" fill="#d93025" fill-opacity="0.10"/>'
+        g += '<text x="' + ((x(d.peakI) + x(d.troughI)) / 2).toFixed(1) + '" y="' + (T + 9) + '" font-size="7.5" text-anchor="middle" fill="' + PDK_INK + '" font-family="Roboto">-' + Math.round(d.drop * 100) + '%</text>'
+    })
+    const ends = []
+    levels.forEach(l => {
+        g += '<line x1="' + L + '" x2="' + (L + pw) + '" y1="' + y(l.value).toFixed(1) + '" y2="' + y(l.value).toFixed(1) + '" stroke="' + l.color + '" stroke-width="1.4"' + (l.dash ? ' stroke-dasharray="5,3"' : '') + '/>'
+        ends.push({ l: l, y: y(l.value) })
+    })
+    let pts = ''
+    s.forEach((p, i) => { pts += (i ? ' ' : '') + x(i).toFixed(1) + ',' + y(p[1]).toFixed(1) })
+    g += '<polyline points="' + pts + '" fill="none" stroke="' + PDK_BLUE + '" stroke-width="1.6" stroke-linejoin="round"/>'
+    const lastP = s[n - 1]
+    g += '<circle cx="' + x(n - 1).toFixed(1) + '" cy="' + y(lastP[1]).toFixed(1) + '" r="3" fill="' + PDK_BLUE + '" stroke="#ffffff" stroke-width="1.5"/>'
+    ends.push({ l: { name: 'Price now', color: PDK_BLUE, value: lastP[1] }, y: y(lastP[1]) })
+    ends.sort((a, b) => a.y - b.y)
+    for (let i = 1; i < ends.length; i++) if (ends[i].y - ends[i - 1].y < 11) ends[i].y = ends[i - 1].y + 11
+    ends.forEach(e => {
+        const lx = L + pw + 8
+        g += '<line x1="' + lx + '" x2="' + (lx + 8) + '" y1="' + e.y.toFixed(1) + '" y2="' + e.y.toFixed(1) + '" stroke="' + e.l.color + '" stroke-width="2.5" stroke-linecap="round"/>'
+        g += '<text x="' + (lx + 12) + '" y="' + (e.y + 3).toFixed(1) + '" font-size="8.5" fill="' + PDK_INK + '" font-family="Roboto">' + pdkXml(e.l.name) + '  <tspan font-weight="bold">$' + Number(e.l.value).toFixed(2) + '</tspan></text>'
+    })
+    return '<svg xmlns="http://www.w3.org/2000/svg" width="' + W + '" height="' + H + '" viewBox="0 0 ' + W + ' ' + H + '">' + g + '</svg>'
+}
+
+// Blended buy price against growth rate: the curve, today's price as a line, the three cases as dots, and where the curve meets today's price.
+function pdkImpliedSvg(o) {
+    const W = 504, H = 210, L = 46, R = 20, T = 16, B = 30
+    const pts = o.points
+    const gmin = pts[0][0], gmax = pts[pts.length - 1][0]
+    let max = Math.max.apply(null, pts.map(p => p[1]).concat([o.price]))
+    const step = pdkNiceStep(max, 4)
+    max = Math.ceil(max / step - 1e-9) * step
+    const pw = W - L - R, ph = H - T - B
+    const x = gr => L + ((gr - gmin) / (gmax - gmin)) * pw
+    const y = v => T + ph - (v / max) * ph
+    let g = ''
+    for (let t = 0; t <= max + step / 1000; t += step) {
+        g += '<line x1="' + L + '" x2="' + (L + pw) + '" y1="' + y(t).toFixed(1) + '" y2="' + y(t).toFixed(1) + '" stroke="' + (t === 0 ? '#a3a3a3' : PDK_GRID) + '" stroke-width="' + (t === 0 ? 1 : 0.6) + '"/>'
+        g += '<text x="' + (L - 5) + '" y="' + (y(t) + 3).toFixed(1) + '" font-size="8" text-anchor="end" fill="' + PDK_GREY + '" font-family="Roboto">$' + t + '</text>'
+    }
+    for (let gr = Math.ceil(gmin * 20) / 20; gr <= gmax + 1e-9; gr += 0.05) {
+        g += '<text x="' + x(gr).toFixed(1) + '" y="' + (H - 16) + '" font-size="8" text-anchor="middle" fill="' + PDK_GREY + '" font-family="Roboto">' + Math.round(gr * 100) + '%</text>'
+    }
+    g += '<text x="' + (L + pw / 2) + '" y="' + (H - 4) + '" font-size="8" text-anchor="middle" fill="' + PDK_GREY + '" font-family="Roboto">Growth rate used in the valuation</text>'
+    g += '<line x1="' + L + '" x2="' + (L + pw) + '" y1="' + y(o.price).toFixed(1) + '" y2="' + y(o.price).toFixed(1) + '" stroke="' + PDK_BLUE + '" stroke-width="1.4" stroke-dasharray="5,3"/>'
+    g += '<text x="' + (L + 4) + '" y="' + (y(o.price) - 4).toFixed(1) + '" font-size="8.5" fill="' + PDK_INK + '" font-family="Roboto">Price now <tspan font-weight="bold">$' + o.price.toFixed(2) + '</tspan></text>'
+    let line = ''
+    pts.forEach((q, i) => { line += (i ? ' ' : '') + x(q[0]).toFixed(1) + ',' + y(q[1]).toFixed(1) })
+    g += '<polyline points="' + line + '" fill="none" stroke="' + PDK_INK + '" stroke-width="1.6" stroke-linejoin="round"/>'
+    if (o.implied !== null) {
+        const xi = x(o.implied)
+        g += '<line x1="' + xi.toFixed(1) + '" x2="' + xi.toFixed(1) + '" y1="' + y(o.price).toFixed(1) + '" y2="' + (T + ph) + '" stroke="' + PDK_BLUE + '" stroke-width="1" stroke-dasharray="2,2"/>'
+        g += '<circle cx="' + xi.toFixed(1) + '" cy="' + y(o.price).toFixed(1) + '" r="3.5" fill="' + PDK_BLUE + '" stroke="#ffffff" stroke-width="1.5"/>'
+        const right = xi < L + pw - 120
+        g += '<text x="' + (xi + (right ? 7 : -7)).toFixed(1) + '" y="' + (T + ph - 6) + '" font-size="8.5" text-anchor="' + (right ? 'start' : 'end') + '" fill="' + PDK_INK + '" font-family="Roboto">Market is pricing in <tspan font-weight="bold">' + (o.implied * 100).toFixed(1) + '%</tspan></text>'
+    }
+    o.cases.forEach(c => {
+        g += '<circle cx="' + x(c.g).toFixed(1) + '" cy="' + y(c.v).toFixed(1) + '" r="3.5" fill="' + c.color + '" stroke="#ffffff" stroke-width="1.5"/>'
+        g += '<text x="' + (x(c.g) - 6).toFixed(1) + '" y="' + (y(c.v) - 7).toFixed(1) + '" font-size="8" text-anchor="end" fill="' + PDK_INK + '" font-family="Roboto">' + pdkXml(c.name) + '  <tspan font-weight="bold">$' + c.v.toFixed(0) + '</tspan></text>'
+    })
+    return '<svg xmlns="http://www.w3.org/2000/svg" width="' + W + '" height="' + H + '" viewBox="0 0 ' + W + ' ' + H + '">' + g + '</svg>'
+}
+
 
 var PDK_TRIM_REASON = 'We trim large growth estimates to stay conservative: extreme growth rates come with high variance, so growth above 20% counts at 20% plus a quarter of the excess.'
 var PDK_TRIM_SHORT = 'We trim large growth estimates to stay conservative, because extreme growth rates come with high variance.'
 var PDK_BASE_EDGE = 'Our foundational edge is independent research: we do the work ourselves and put in the effort to follow this company closely, rather than relying on consensus views.'
 
-// Where free cash flow has to get to for each growth case, and what that means for earnings per share.
+// Where revenue and free cash flow have to get to for each growth case, and what that means for earnings per share.
 function pdkProjection(fin, v, scen) {
     const cases = ['Pessimistic', 'Standard', 'Optimistic'].map(l => scen.filter(s => s.label === l)[0]).filter(Boolean)
     const base = fin[0]
-    if (!base || pdkNum(base.fcf) === null || cases.length < 2 || !isFinite(Number(base.fiscal_year))) return []
-    const fy0 = Number(base.fiscal_year), f0 = pdkNum(base.fcf) / 1e9, eps0 = v ? pdkNum(v.eps_used) : null
+    if (!base || cases.length < 2 || !isFinite(Number(base.fiscal_year))) return []
+    const fy0 = Number(base.fiscal_year), eps0 = v ? pdkNum(v.eps_used) : null
     const colors = { Pessimistic: PDK_ORANGE, Standard: PDK_INK, Optimistic: '#008a17' }
     const grow = (x0, g, k) => x0 * Math.pow(1 + Number(g), k)
-    const lines = cases.map(s => ({ name: s.label + ' ' + pdkFrac(s.fgr, 1), color: colors[s.label], values: [0, 1, 2, 3, 4, 5].map(k => grow(f0, s.fgr, k)) }))
-    const hist = fin.slice(0, 8).reverse().map(r => ({ label: String(r.fiscal_year), value: pdkNum(r.fcf) === null ? null : pdkNum(r.fcf) / 1e9 }))
     const bn = x => '$' + (Math.abs(x) >= 10 ? x.toFixed(0) : x.toFixed(1)) + 'B'
-    const head = ['Growth case', 'Growth rate', 'FCF in 3 years (FY' + (fy0 + 3) + ')', 'FCF in 5 years (FY' + (fy0 + 5) + ')']
+    const fut = [1, 2, 3, 4, 5].map(k => String(fy0 + k))
+    const kinds = [
+        { key: 'revenue', title: 'Revenue', hist: 'Actual revenue', show: true },
+        { key: 'fcf', title: 'Free cash flow', hist: 'Actual free cash flow' },
+    ].map(kd => {
+        const x0 = pdkNum(base[kd.key])
+        if (x0 === null) return null
+        kd.x0 = x0 / 1e9
+        kd.chart = { hist: fin.slice(0, 8).reverse().map(r => ({ label: String(r.fiscal_year), value: pdkNum(r[kd.key]) === null ? null : pdkNum(r[kd.key]) / 1e9 })), histName: kd.hist, future: fut, marks: [3, 5], fmt: bn,
+            lines: cases.map(s => ({ name: s.label + ' ' + pdkFrac(s.fgr, 1), color: colors[s.label], values: [0, 1, 2, 3, 4, 5].map(k => grow(kd.x0, s.fgr, k)) })) }
+        return kd
+    }).filter(Boolean)
+    if (!kinds.length) return []
+    const head = ['Growth case', 'Growth rate']
+    kinds.forEach(kd => head.push(kd.title + ' in 3 years (FY' + (fy0 + 3) + ')', kd.title + ' in 5 years (FY' + (fy0 + 5) + ')'))
     if (eps0 !== null) head.push('EPS in 5 years', 'EPS in 10 years')
     const rows = cases.map(s => {
-        const r = [s.label, pdkFrac(s.fgr, 2), pdkBig(grow(f0, s.fgr, 3) * 1e9, 1), pdkBig(grow(f0, s.fgr, 5) * 1e9, 1)]
+        const r = [s.label, pdkFrac(s.fgr, 2)]
+        kinds.forEach(kd => r.push(pdkBig(grow(kd.x0, s.fgr, 3) * 1e9, 1), pdkBig(grow(kd.x0, s.fgr, 5) * 1e9, 1)))
         if (eps0 !== null) r.push(pdkMoney(grow(eps0, s.fgr, 5)), pdkMoney(grow(eps0, s.fgr, 10)))
         return r
     })
     const out = [pdkSub('What the growth rates require')]
-    out.push({ unbreakable: true, stack: [{ svg: pdkProjSvg({ hist: hist, histName: 'Actual free cash flow', future: [1, 2, 3, 4, 5].map(k => String(fy0 + k)), lines: lines, marks: [3, 5], fmt: bn }), width: 504, margin: [0, 0, 0, 2] }] })
-    out.push({ text: 'Starting from FY' + fy0 + ' actuals (free cash flow ' + pdkBig(f0 * 1e9, 2) + (eps0 !== null ? ', EPS ' + pdkMoney(eps0) : '') + '), each line shows where free cash flow has to be if it grows at that case\'s rate. The dots mark years 3 and 5. The valuation only works if earnings and cash flow grow at about these rates; the share count is assumed unchanged.', style: 'muted', margin: [0, 0, 0, 4] })
-    out.push(pdkTable(head, rows, ['*', 58, 88, 88].concat(eps0 !== null ? [62, 66] : [])))
+    out.push({ text: 'Starting from FY' + fy0 + ' actuals (' + kinds.map(kd => kd.title.toLowerCase() + ' ' + pdkBig(kd.x0 * 1e9, 2)).join(', ') + (eps0 !== null ? ', EPS ' + pdkMoney(eps0) : '') + '), each line shows where revenue has to be if it grows at that case\'s rate; the table adds free cash flow and EPS. The dots mark years 3 and 5. The valuation only works if earnings and cash flow grow at about these rates. Revenue and free cash flow use the same rates, which assumes margins hold; the share count is assumed unchanged.', style: 'muted', margin: [0, 0, 0, 4] })
+    kinds.filter(kd => kd.show).forEach(kd => {
+        out.push({ unbreakable: true, stack: [{ text: kd.title, style: 'h3', margin: [0, 2, 0, 1] }, { svg: pdkProjSvg(kd.chart), width: 504, margin: [0, 0, 0, 4] }] })
+    })
+    const nc = head.length, fixed = 58 + 44, per = Math.floor((504 - fixed) / (nc - 2))
+    out.push(pdkTable(head, rows, ['*', 44].concat(new Array(nc - 2).fill(per))))
+    return out
+}
+
+// The price history chart, the list of falls of 25% or more, and how often the price has been at or below the buy price.
+function pdkPriceHistory(ph, v, cur) {
+    const series = ((ph && ph.weekly) || []).filter(p => p && p[0] && pdkNum(p[1]) !== null).map(p => [String(p[0]), Number(p[1])])
+    if (series.length < 26) return []
+    const buy = v ? pdkNum(v.blended_buy_price) : null, sticker = v ? pdkNum(v.blended_sticker) : null, ceil = v ? pdkNum(v.rop_wheel_ceiling) : null
+    const drops = pdkDrawdowns(series, 0.25)
+    const levels = [
+        { name: 'Sticker price', value: sticker, color: PDK_INK, dash: true },
+        { name: 'Wheel ceiling', value: ceil, color: PDK_ORANGE },
+        { name: 'Buy price', value: buy, color: '#008a17' },
+    ]
+    const out = [pdkSub('Price history against our prices')]
+    out.push({ unbreakable: true, stack: [{ svg: pdkPriceSvg({ series: series, levels: levels, drops: drops }), width: 504, margin: [0, 0, 0, 2] }] })
+    const first = series[0][0], last = series[series.length - 1][0]
+    const atBuy = buy !== null ? series.filter(p => p[1] <= buy).length : null
+    let cap = 'Weekly closing prices, ' + pdkDate(first) + ' to ' + pdkDate(last) + (ph.source ? ' (' + ph.source + ')' : '') + '. Shaded bands are falls of 25% or more from a peak to the low.'
+    if (atBuy !== null) cap += atBuy ? ' The price closed at or below today\'s buy price in ' + atBuy + ' of ' + series.length + ' weeks.' : ' The price has not closed at or below today\'s buy price in this period.'
+    out.push({ text: cap, style: 'muted', margin: [0, 0, 0, 4] })
+    if (drops.length) {
+        const rows = drops.slice().reverse().map(d => [pdkDate(d.peakDate), pdkMoney(d.peak), pdkDate(d.troughDate), pdkMoney(d.trough), { text: '-' + (d.drop * 100).toFixed(0) + '%', bold: true }, d.recovered ? pdkDate(d.recovered) : 'Not yet'])
+        out.push(pdkTable(['Peak', 'Peak price', 'Low', 'Low price', 'Fall', 'Back above peak'], rows, ['*', 70, '*', 70, 50, 90]))
+    } else out.push({ text: 'The price has not fallen 25% or more from a peak in this period.', style: 'muted', margin: [0, 0, 0, 6] })
+    return out
+}
+
+// Where today's price sits on the curve of buy price against growth rate, in words and as a chart.
+function pdkImplied(curve, v, cur, scen, base) {
+    const pts = ((curve && curve.points) || []).filter(q => q && pdkNum(q[0]) !== null && pdkNum(q[1]) !== null && Number(q[1]) > 0).map(q => [Number(q[0]), Number(q[1])]).sort((a, b) => a[0] - b[0])
+    if (pts.length < 4 || cur === null || !(cur > 0)) return []
+    let implied = null
+    for (let i = 1; i < pts.length; i++) {
+        const a = pts[i - 1], b = pts[i]
+        if ((a[1] - cur) * (b[1] - cur) <= 0 && a[1] !== b[1]) { implied = a[0] + (b[0] - a[0]) * (Math.log(cur) - Math.log(a[1])) / (Math.log(b[1]) - Math.log(a[1])); break }
+    }
+    // keep the chart readable: stop the curve shortly after it passes about twice today's price
+    let cut = pts.findIndex(q => q[1] > cur * 2)
+    const shown = cut < 0 ? pts : pts.slice(0, Math.max(cut + 1, 4))
+    const colors = { Pessimistic: PDK_ORANGE, Standard: PDK_INK, Optimistic: '#008a17' }
+    const cases = ['Pessimistic', 'Standard', 'Optimistic'].map(l => scen.filter(s => s.label === l)[0]).filter(s => s && pdkNum(s.fgr) !== null && pdkNum(s.blended_buy_price) !== null && Number(s.fgr) >= shown[0][0] && Number(s.fgr) <= shown[shown.length - 1][0])
+        .map(s => ({ name: s.label, g: Number(s.fgr), v: Number(s.blended_buy_price), color: colors[s.label] }))
+    const std = scen.filter(s => s.label === 'Standard')[0]
+    const out = [pdkSub('What growth is the market pricing in?')]
+    let t
+    if (implied !== null) {
+        t = 'At ' + pdkMoney(cur) + ' the market is pricing in growth of about ' + (implied * 100).toFixed(1) + '% a year'
+        if (std && pdkNum(std.fgr) !== null) t += ', against ' + pdkFrac(std.fgr, 2) + ' in our standard case'
+        t += '.'
+        const rev0 = base ? pdkNum(base.revenue) : null
+        if (rev0 !== null && isFinite(Number(base.fiscal_year))) t += ' Growing that fast would take revenue from ' + pdkBig(rev0, 1) + ' in FY' + base.fiscal_year + ' to about ' + pdkBig(rev0 * Math.pow(1 + implied, 5), 1) + ' by FY' + (Number(base.fiscal_year) + 5) + '.'
+    } else if (cur > pts[pts.length - 1][1]) t = 'Today\'s price is above the buy price at every growth rate we tested, up to ' + Math.round(pts[pts.length - 1][0] * 100) + '% a year.'
+    else t = 'Today\'s price is below the buy price at every growth rate we tested, down to ' + Math.round(pts[0][0] * 100) + '% a year.'
+    out.push({ text: t, margin: [0, 0, 0, 4] })
+    out.push({ unbreakable: true, stack: [{ svg: pdkImpliedSvg({ points: shown, price: cur, implied: implied, cases: cases }), width: 504, margin: [0, 0, 0, 2] }] })
+    out.push({ text: 'The curve is the blended buy price at each growth rate' + (curve.source ? ' (' + curve.source + ')' : '') + '. Growth rates are the ones used in the valuation, after our trim of large estimates. Where the curve meets the price line is the growth the current price needs.', style: 'muted', margin: [0, 0, 0, 6] })
     return out
 }
 
@@ -10250,6 +10430,7 @@ function buildPitchDeckDoc(deck) {
         if (v.fgr_trimmed) conc.push({ text: PDK_TRIM_REASON + ' Our untrimmed estimate is shown for reference.', style: 'muted', margin: [0, 0, 0, 6] })
     }
     conc.push(pdkSub('The opportunity')); conc.push.apply(conc, pdkParas(n('conclusion', 'opportunity')))
+    conc.push.apply(conc, pdkPriceHistory(b.price_history, v, cur))
     content.push.apply(content, pdkSection('Overview', conc))
 
     // WHY INTERESTING
@@ -10308,7 +10489,7 @@ function buildPitchDeckDoc(deck) {
     content.push.apply(content, pdkSection('Exposure to PEST risk', [pdkSub('Political')].concat(pdkParas(n('pest', 'political')), [pdkSub('Economic')], pdkParas(n('pest', 'economic')), [pdkSub('Social')], pdkParas(n('pest', 'social')), [pdkSub('Technological')], pdkParas(n('pest', 'technological')))))
 
     // VALUATION
-    const val = [pdkSub('Historical growth')].concat(pdkParas(n('valuation', 'historical_growth')), [pdkSub('Future growth estimate')], pdkParas(n('valuation', 'future_growth')), (v ? pdkProjection(fin, v, scen) : []), [pdkSub('Buy prices')], pdkParas(n('valuation', 'buy_prices')))
+    const val = [pdkSub('Historical growth')].concat(pdkParas(n('valuation', 'historical_growth')), [pdkSub('Future growth estimate')], pdkParas(n('valuation', 'future_growth')), (v ? pdkProjection(fin, v, scen) : []), (v ? pdkImplied(b.valuation_curve, v, cur, scen, fin[0]) : []), [pdkSub('Buy prices')], pdkParas(n('valuation', 'buy_prices')))
     if (v) {
         const fgrNote = v.fgr_trimmed ? 'Our estimate is ' + pdkFrac(v.fgr_raw, 2) + '; trimmed to ' + pdkFrac(v.fgr_used, 2) + ' to stay conservative, because extreme growth rates carry high variance' : 'Future growth rate used'
         val.push(pdkSub('Margin of safety valuation'))
