@@ -14,6 +14,7 @@ import { routes as optionsRoutes } from './routes/options'
 import { routes as dailyTradesRoutes } from './routes/daily-trades'
 import { routes as reportsRoutes } from './routes/reports'
 import { routes as dividendsRoutes } from './routes/dividends'
+import { routes as optionProbRoutes } from './routes/option-probability'
 import { routes as frontendRoutes } from './routes/frontend'
 export { scheduled } from './scheduled'
 
@@ -46,5 +47,6 @@ app.route('/', dailyTradesRoutes)
 app.route('/', reportsRoutes)
 app.route('/', dividendsRoutes)
 app.route('/', frontendRoutes)
+app.route('/', optionProbRoutes)
 
 export default app

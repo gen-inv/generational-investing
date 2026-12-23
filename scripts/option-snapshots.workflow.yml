@@ -1,0 +1,23 @@
+name: Price open options
+
+# Nightly: fetch end-of-day prices (Massive) for every open short option and credit spread, so Reports > Options probability has fresh numbers.
+# Runs Tuesday to Saturday at 03:10 UTC (about 10 pm Eastern the night before), after the US close, and away from the 09:17 UTC company refresh.
+on:
+  schedule:
+    - cron: '10 3 * * 2-6'
+  workflow_dispatch:
+
+jobs:
+  price:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Price the open options
+        env:
+          REFRESH_SECRET: ${{ secrets.COMPANY_REFRESH_SECRET }}
+          MASSIVE_API_KEY: ${{ secrets.MASSIVE_API_KEY }}
+        run: npx --yes tsx@4.19.2 scripts/option-snapshots.ts

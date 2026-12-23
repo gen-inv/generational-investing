@@ -203,7 +203,11 @@ const EXPECTED = [
   "PUT /api/historical-balances/:id",
   "PUT /api/historical-balances/:id",
   "DELETE /api/historical-balances/:id",
-  "DELETE /api/historical-balances/:id"
+  "DELETE /api/historical-balances/:id",
+  "GET /api/cron/option-snapshots/positions",
+  "POST /api/cron/option-snapshots",
+  "GET /api/reports/options-probability",
+  "GET /api/reports/options-probability"
 ]
 
 describe('route table', () => {

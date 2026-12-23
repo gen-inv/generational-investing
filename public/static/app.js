@@ -6353,6 +6353,7 @@ function showReportTab(tabName) {
             loadStrategyAnalysis('ytd')
             break
         case 'rate-sensitivity': if (typeof loadRateSensitivity === 'function') loadRateSensitivity(); break
+        case 'options-probability': if (typeof loadOptionsProbability === 'function') loadOptionsProbability(); break
         case 'positions':
             loadPositionAnalysis()
             break

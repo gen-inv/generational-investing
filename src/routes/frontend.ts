@@ -1903,6 +1903,9 @@ Transaction History[TAB]Data[TAB]2025-01-24[TAB]U***13773[TAB]NVDA 07FEB25 138 P
                                 <button onclick="showReportTab('rate-sensitivity')" class="report-tab px-6 py-3 font-semibold text-gray-600 hover:text-brand-teal" data-tab="rate-sensitivity">
                                     <i class="fas fa-percent mr-2"></i>Rate sensitivity
                                 </button>
+                                <button onclick="showReportTab('options-probability')" class="report-tab px-6 py-3 font-semibold text-gray-600 hover:text-brand-teal" data-tab="options-probability">
+                                    <i class="fas fa-dice mr-2"></i>Options probability
+                                </button>
                                 <button onclick="showReportTab('dividends')" class="report-tab px-6 py-3 font-semibold text-gray-600 hover:text-brand-teal" data-tab="dividends">
                                     <i class="fas fa-coins mr-2"></i>Dividends
                                 </button>
@@ -2553,6 +2556,9 @@ Transaction History[TAB]Data[TAB]2025-01-24[TAB]U***13773[TAB]NVDA 07FEB25 138 P
                         <!-- Position Analysis Tab -->
                         <div id="report-tab-rate-sensitivity" class="report-tab-content hidden">
                             <div id="rate-sensitivity-content"></div>
+                        </div>
+                        <div id="report-tab-options-probability" class="report-tab-content hidden">
+                            <div id="options-probability-content"></div>
                         </div>
                         <div id="report-tab-positions" class="report-tab-content hidden">
                             <div class="mb-6">
@@ -3337,6 +3343,7 @@ Transaction History[TAB]Data[TAB]2025-01-24[TAB]U***13773[TAB]NVDA 07FEB25 138 P
         <script src="/static/discovery.js"></script>
         <script src="/static/menu-settings.js"></script>
         <script src="/static/rate-sensitivity.js"></script>
+        <script src="/static/options-probability.js"></script>
         <script src="/static/app.js"></script>
     </body>
     </html>

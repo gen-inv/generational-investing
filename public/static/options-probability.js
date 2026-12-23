@@ -1,0 +1,183 @@
+// Reports > Options probability: for each open short put, covered call and credit spread, the chance it finishes profitable and what that is worth.
+// Delta and volatility are worked out nightly from the last daily closes (not live). "Price now" re-works one trade at a price you type.
+// Everything from the server is escaped before it touches the page.
+(function (root) {
+  var state = { data: null, px: {}, sortKey: 'dte', sortDir: 1, busy: false }
+
+  // the page's logged-in client (app.js 'api'), the same one the other screens use
+  function http() { return typeof api !== 'undefined' ? api : root.api }
+
+  function escapeHtml(v) {
+    return String(v == null ? '' : v).replace(/[&<>"']/g, function (ch) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]
+    })
+  }
+  function money(n) {
+    if (n === null || n === undefined || !isFinite(n)) return '-'
+    var v = Math.round(Number(n))
+    return (v < 0 ? '-$' : '$') + Math.abs(v).toLocaleString('en-US')
+  }
+  function pct(p, d) { return p === null || p === undefined ? '-' : (Number(p) * 100).toFixed(d === undefined ? 0 : d) + '%' }
+  function tone(n) { return n === null || n === undefined ? '' : n > 0 ? 'text-green-700' : n < 0 ? 'text-red-700' : '' }
+
+  // chance of profit: green at 80% and up, light green 65-80, amber 50-65, red below 50
+  var LEVELS = {
+    strong: { bg: '#16a34a', fg: '#ffffff' }, good: { bg: '#bbf7d0', fg: '#14532d' },
+    fair: { bg: '#fde68a', fg: '#78350f' }, weak: { bg: '#dc2626', fg: '#ffffff' }, none: { bg: '#e5e7eb', fg: '#4b5563' }
+  }
+  function levelFor(p) { return p === null || p === undefined ? 'none' : p >= 0.8 ? 'strong' : p >= 0.65 ? 'good' : p >= 0.5 ? 'fair' : 'weak' }
+  function chip(p) {
+    var k = levelFor(p), c = LEVELS[k]
+    return '<span data-level="' + k + '" style="background:' + c.bg + ';color:' + c.fg + ';padding:2px 8px;border-radius:9999px;font-size:13px;font-weight:700;white-space:nowrap">' + escapeHtml(pct(p)) + '</span>'
+  }
+  var FLAG_COLORS = { warn: '#fde68a|#78350f', good: '#bbf7d0|#14532d', info: '#e0f2fe|#075985' }
+  function flagChip(f) {
+    var c = (FLAG_COLORS[f.level] || FLAG_COLORS.info).split('|')
+    return '<span data-flag="' + escapeHtml(f.key) + '" title="' + escapeHtml(f.text) + '" style="display:inline-block;background:' + c[0] + ';color:' + c[1] + ';padding:1px 7px;border-radius:9999px;font-size:11px;font-weight:600;margin:1px 3px 1px 0;white-space:nowrap">' + escapeHtml(FLAG_LABELS[f.key] || f.key) + '</span>'
+  }
+  var FLAG_LABELS = { expired: 'expired', dte21: '21 days', itm: 'in the money', profit50: '50% reached', earnings: 'earnings', exdiv: 'ex-dividend', stale: 'old prices' }
+
+  function strikes(p) { return p.spread ? escapeHtml(p.shortStrike) + ' / ' + escapeHtml(p.longStrike) : escapeHtml(p.shortStrike) }
+
+  function summaryHtml(d) {
+    var s = d.summary
+    function card(title, big, sub) { return '<div class="bg-white rounded-lg shadow p-4"><div class="text-xs uppercase text-gray-500">' + escapeHtml(title) + '</div><div class="text-2xl font-bold mt-1">' + big + '</div><div class="text-xs text-gray-500 mt-1">' + sub + '</div></div>' }
+    var hist = s.expectedHistoryCount ? card('Expected, your history', '<span class="' + tone(s.expectedHistoryTotal) + '">' + escapeHtml(money(s.expectedHistoryTotal)) + '</span>', 'on ' + escapeHtml(s.expectedHistoryCount) + ' trades with enough closed history')
+      : card('Expected, your history', '<span class="text-gray-400">not enough yet</span>', 'needs 5 losing trades of the same kind')
+    return '<div class="grid grid-cols-1 md:grid-cols-5 gap-4 mb-4">' +
+      card('Open positions priced', escapeHtml(s.priced) + ' <span class="text-base text-gray-500">of ' + escapeHtml(s.total) + '</span>', s.flagged ? escapeHtml(s.flagged) + ' with a warning' : 'none with a warning') +
+      card('Average chance of profit', s.avgProbProfit === null ? '-' : escapeHtml(s.avgProbProfit) + '%', 'simple average, 1 minus delta') +
+      card('Profit if all go well', '<span class="text-green-700">' + escapeHtml(money(s.maxProfitTotal)) + '</span>', 'premium kept, after commission') +
+      card('Expected, model', '<span class="' + tone(s.expectedModelTotal) + '">' + escapeHtml(money(s.expectedModelTotal)) + '</span>', 'chance x profit, less the model loss') +
+      hist + '</div>'
+  }
+
+  var COLS = [
+    ['ticker', 'Position'], ['dte', 'Expires'], ['stock', 'Stock'], ['absDelta', 'Delta'], ['probProfit', 'Chance of profit'], ['maxProfit', 'Keep if it works'],
+    ['worstCase', 'If it goes wrong'], ['expectedModel', 'Expected (model)'], ['expectedHistory', 'Expected (your history)'], ['plNow', 'P/L now'], ['flags', 'Watch'], ['px', 'Price now']
+  ]
+  function sortRows(rows) {
+    var k = state.sortKey, dir = state.sortDir
+    return rows.slice().sort(function (a, b) {
+      var x = k === 'flags' ? a.flags.length : a[k], y = k === 'flags' ? b.flags.length : b[k]
+      if (x === null || x === undefined) x = Infinity
+      if (y === null || y === undefined) y = Infinity
+      if (typeof x === 'string' && typeof y === 'string') return x < y ? -dir : x > y ? dir : 0
+      return (x - y) * dir
+    })
+  }
+  function pxCell(p) {
+    var v = state.px[p.id]
+    return '<div class="flex gap-1 items-center"><input type="number" step="0.01" min="0" data-px-input="' + escapeHtml(p.id) + '" value="' + (v === undefined ? '' : escapeHtml(v)) + '" placeholder="' + escapeHtml(p.stock !== undefined ? p.stock : '') + '" class="border rounded px-1 py-0.5 w-20 text-sm" />' +
+      '<button type="button" data-px-go="' + escapeHtml(p.id) + '" class="px-2 py-0.5 text-xs bg-brand-teal text-white rounded">Go</button>' +
+      (v === undefined ? '' : '<button type="button" data-px-clear="' + escapeHtml(p.id) + '" class="px-1 text-xs text-gray-500" title="Back to the last close">&times;</button>') + '</div>'
+  }
+  function rowHtml(p) {
+    var head = '<td class="px-3 py-2"><b>' + escapeHtml(p.ticker) + '</b> <span class="text-xs text-gray-500">' + escapeHtml(p.kind) + '</span><div class="text-xs text-gray-500">' + strikes(p) + ' x ' + escapeHtml(p.contracts) + (p.account ? ' &middot; ' + escapeHtml(p.account) : '') + '</div></td>'
+    var exp = '<td class="px-3 py-2 whitespace-nowrap">' + escapeHtml(p.expiration) + '<div class="text-xs text-gray-500">' + escapeHtml(p.dte) + ' days</div></td>'
+    if (!p.priced) {
+      return '<tr data-row="' + escapeHtml(p.id) + '" data-priced="no" class="border-b">' + head + exp + '<td class="px-3 py-2 text-sm text-gray-600" colspan="9">' + escapeHtml(p.error) + (p.flags.length ? '<div>' + p.flags.map(flagChip).join('') + '</div>' : '') + '</td></tr>'
+    }
+    var stock = '<td class="px-3 py-2 whitespace-nowrap">' + escapeHtml(Number(p.stock).toFixed(2)) + '<div class="text-xs ' + (p.source === 'price-now' ? 'text-blue-700 font-semibold' : 'text-gray-500') + '">' + (p.source === 'price-now' ? 'price now' : 'close ' + escapeHtml(p.snapDate)) + '</div></td>'
+    var delta = '<td class="px-3 py-2">' + escapeHtml(Number(p.absDelta).toFixed(2)) + '<div class="text-xs text-gray-500">' + (p.iv === null || p.iv === undefined ? 'IV n/a' : 'IV ' + escapeHtml((p.iv * 100).toFixed(0)) + '%') + '</div></td>'
+    var prob = '<td class="px-3 py-2">' + chip(p.probProfit) + (p.spread ? '<div class="text-xs text-gray-500 mt-1" data-spread-odds>between ' + escapeHtml(pct(p.probBetween)) + ' &middot; max loss ' + escapeHtml(pct(p.probMax)) + '</div>' : '') + '</td>'
+    var keep = '<td class="px-3 py-2 text-green-700">' + escapeHtml(money(p.maxProfit)) + '</td>'
+    var wrong = '<td class="px-3 py-2 text-red-700">' + escapeHtml(money(p.worstCase)) + '<div class="text-xs text-gray-500">' + (p.spread ? 'max loss' : 'average if ITM') + '</div></td>'
+    var em = '<td class="px-3 py-2 font-semibold ' + tone(p.expectedModel) + '">' + escapeHtml(money(p.expectedModel)) + '</td>'
+    var eh = '<td class="px-3 py-2 font-semibold ' + tone(p.expectedHistory) + '" data-expected-history>' + (p.expectedHistory === null || p.expectedHistory === undefined
+      ? '<span class="text-gray-400 font-normal text-xs">' + (p.spread ? 'thin history' : 'needs ' + Math.max(0, 5 - (p.history.losers || 0)) + ' more losers') + '</span>' : escapeHtml(money(p.expectedHistory))) + '</td>'
+    var pl = '<td class="px-3 py-2 ' + tone(p.plNow) + '">' + escapeHtml(money(p.plNow)) + (p.plEstimated ? ' <span class="text-xs text-blue-700">est.</span>' : '') + '<div class="text-xs text-gray-500">' + (p.captured === null || p.captured === undefined ? '' : escapeHtml(Math.round(p.captured * 100)) + '% captured') + '</div></td>'
+    var fl = '<td class="px-3 py-2">' + (p.flags.length ? p.flags.map(flagChip).join('') : '<span class="text-gray-400">-</span>') + '</td>'
+    return '<tr data-row="' + escapeHtml(p.id) + '" data-priced="yes" class="border-b hover:bg-gray-50">' + head + exp + stock + delta + prob + keep + wrong + em + eh + pl + fl + '<td class="px-3 py-2">' + pxCell(p) + '</td></tr>'
+  }
+  function tableHtml(d) {
+    var head = COLS.map(function (c) {
+      if (c[0] === 'px') return '<th class="px-3 py-2 text-left whitespace-nowrap">' + escapeHtml(c[1]) + '</th>'
+      return '<th class="px-3 py-2 text-left cursor-pointer select-none whitespace-nowrap" data-sort="' + c[0] + '">' + escapeHtml(c[1]) + (state.sortKey === c[0] ? (state.sortDir === 1 ? ' &#9650;' : ' &#9660;') : '') + '</th>'
+    }).join('')
+    if (!d.positions.length) return '<div class="bg-white rounded-lg shadow p-6 text-center text-gray-500 mb-4">No open short puts, covered calls or credit spreads.</div>'
+    return '<div class="bg-white rounded-lg shadow overflow-x-auto mb-4"><table class="w-full text-sm"><thead><tr class="bg-gray-100">' + head + '</tr></thead><tbody>' + sortRows(d.positions).map(rowHtml).join('') + '</tbody></table></div>'
+  }
+  function historyHtml(d) {
+    var names = { PUT: 'Short puts', CC: 'Covered calls', SPREAD: 'Credit spreads' }
+    var cells = ['PUT', 'CC', 'SPREAD'].map(function (k) {
+      var h = d.history && d.history[k]
+      if (!h || !h.n) return '<div data-history="' + k + '"><div class="font-semibold">' + names[k] + '</div><div class="text-gray-500">no closed trades yet</div></div>'
+      return '<div data-history="' + k + '"><div class="font-semibold">' + names[k] + '</div><div>' + escapeHtml(h.n) + ' closed, ' + escapeHtml(pct(h.winRate)) + ' won</div>' +
+        '<div class="text-gray-600">average win ' + escapeHtml(money(h.avgWin)) + ', average loss ' + escapeHtml(money(h.avgLoss)) + ' (' + escapeHtml(h.losers) + ' losers' + (h.losers >= 5 ? '' : ', under 5 so not used') + ')</div></div>'
+    }).join('')
+    return '<div class="bg-white rounded-lg shadow p-4 mb-4"><h3 class="font-bold mb-3">Your closed trades (per contract)</h3><div class="grid grid-cols-1 md:grid-cols-3 gap-4 text-sm">' + cells + '</div></div>'
+  }
+  function notesHtml(d) {
+    var w = (d.warnings || []).map(function (x) { return '<li>' + escapeHtml(x) + '</li>' }).join('')
+    var sk = d.skipped && d.skipped.length ? '<p class="text-sm mb-3 text-gray-600">Not covered here yet: ' + d.skipped.map(function (s) { return escapeHtml(s.ticker + ' ' + String(s.strategy).replace(/_/g, ' ').toLowerCase()) }).join(', ') + '.</p>' : ''
+    return (w ? '<div class="bg-amber-50 border border-amber-300 rounded p-3 mb-4 text-sm"><b>Some data could not be read:</b><ul class="list-disc ml-5">' + w + '</ul></div>' : '') + sk +
+      '<div class="text-xs text-gray-500 space-y-1 mb-6">' +
+      '<p><b>Chance of profit</b> is 1 minus the short option\'s delta: the chance it expires worthless. The chance the stock <i>touches</i> the strike on the way is roughly double that, so a trade can be under pressure and still finish profitable. For a credit spread the three odds are: full credit (1 minus the short delta), max loss (the long leg\'s delta) and in between, which is valued at the halfway point.</p>' +
+      '<p><b>Delta and volatility are not live.</b> The nightly job takes the last daily close of each option and its stock and solves for the volatility that fits (the free data plan has no greeks). Type a stock price in <b>Price now</b> and the trade is re-worked at that price with the same volatility; its P/L is then an estimate.</p>' +
+      '<p><b>Expected (model)</b> = chance of profit x premium kept, plus the rest x the average loss the model gives when the stock finishes beyond the strike. <b>Expected (your history)</b> swaps in your own average losing trade of that kind, once you have at least 5 losers. Your closed losses are mostly trades you bought back, so they understate what an assignment through a big drop would cost.</p>' +
+      '<p>Covered calls show the option leg only: if the call is assigned your shares are sold at the strike, which this does not count. Weekend and holiday gaps mean prices can be a few days old; trades with earnings or an ex-dividend date before expiry are flagged.</p></div>'
+  }
+
+  function render(d) {
+    state.data = d
+    var el = root.document && root.document.getElementById('options-probability-content')
+    var asOf = d.snapshotDate ? 'prices as of the ' + escapeHtml(d.snapshotDate) + ' close' : 'no prices yet'
+    var clear = Object.keys(state.px).length ? '<button type="button" data-px-reset class="text-sm text-blue-700 underline">Back to last close</button>' : ''
+    var html = '<div class="flex flex-wrap items-center justify-between mb-4 gap-3"><div><h2 class="text-2xl font-bold text-brand-teal">Options probability</h2><div class="text-sm text-gray-500">Chance each open short option or credit spread finishes profitable, and what that is worth; ' + asOf + '</div></div>' + clear + '</div>' +
+      summaryHtml(d) + tableHtml(d) + historyHtml(d) + notesHtml(d)
+    if (el) { el.innerHTML = html; bind(el) }
+    return html
+  }
+  // one click / Enter listener on the container (the rows are rebuilt on every render, so nothing is attached to them)
+  function bind(el) {
+    if (el._opBound) return
+    el._opBound = true
+    el.addEventListener('click', function (ev) {
+      var t = ev.target && ev.target.closest ? ev.target.closest('[data-px-go],[data-px-clear],[data-px-reset],[data-sort]') : null
+      if (!t) return
+      if (t.hasAttribute('data-px-go')) applyPrice(Number(t.getAttribute('data-px-go')))
+      else if (t.hasAttribute('data-px-clear')) clearPrice(Number(t.getAttribute('data-px-clear')))
+      else if (t.hasAttribute('data-px-reset')) clearAll()
+      else sort(t.getAttribute('data-sort'))
+    })
+    el.addEventListener('keydown', function (ev) {
+      var t = ev.target
+      if (ev.key === 'Enter' && t && t.hasAttribute && t.hasAttribute('data-px-input')) applyPrice(Number(t.getAttribute('data-px-input')))
+    })
+  }
+
+  function query() {
+    var parts = Object.keys(state.px).map(function (id) { return id + ':' + state.px[id] })
+    return parts.length ? '?px=' + encodeURIComponent(parts.join(',')) : ''
+  }
+  async function load() {
+    var el = root.document && root.document.getElementById('options-probability-content')
+    if (el && !state.data) el.innerHTML = '<div class="text-gray-500 p-4">Loading options probability...</div>'
+    try {
+      var res = await http().get('/api/reports/options-probability' + query())
+      state.data = res.data
+      render(state.data)
+    } catch (e) {
+      if (el) el.innerHTML = '<div class="bg-red-50 border border-red-300 rounded p-4 text-sm">The options probability report could not be loaded: ' + escapeHtml((e && e.response && e.response.data && e.response.data.error) || (e && e.message) || 'unknown error') + '</div>'
+    }
+  }
+
+  function applyPrice(id) {
+    var input = root.document && root.document.querySelector('[data-px-input="' + id + '"]')
+    var v = input ? Number(input.value) : NaN
+    if (!isFinite(v) || v <= 0) { if (input) input.focus(); return load() }
+    state.px[id] = v
+    return load()
+  }
+  function clearPrice(id) { delete state.px[id]; return load() }
+  function clearAll() { state.px = {}; return load() }
+  function sort(key) { if (state.sortKey === key) state.sortDir = -state.sortDir; else { state.sortKey = key; state.sortDir = 1 } if (state.data) render(state.data) }
+
+  root.OptionsProbability = { render: render, escapeHtml: escapeHtml, levelFor: levelFor, _state: state }
+  root.loadOptionsProbability = load
+  root.opApplyPrice = applyPrice
+  root.opClearPrice = clearPrice
+  root.opClearAll = clearAll
+  root.opSort = sort
+})(typeof window !== 'undefined' ? window : this)
