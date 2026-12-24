@@ -172,7 +172,7 @@ export async function buildOptionProbReport(deps: { db: any; researchDb?: any; u
   const px = deps.px || {}
   const warnings: string[] = []
   const open = await rows(db, [
-    ['SELECT ot.id, ot.user_id, ot.ticker, ot.strategy_type, ot.strike_price, ot.strike_price_2, ot.short_strike, ot.long_strike, ot.premium, ot.premium_2, ot.quantity, ot.expiration_date, ot.commission, a.account_name AS account_name FROM option_trades ot LEFT JOIN accounts a ON a.id = ot.account_id WHERE ot.user_id = ? AND ot.is_open = 1 ORDER BY ot.expiration_date, ot.ticker', [userId]],
+    ['SELECT ot.id, ot.user_id, ot.ticker, ot.strategy_type, ot.strike_price, ot.strike_price_2, ot.short_strike, ot.long_strike, ot.premium, ot.premium_2, ot.quantity, ot.expiration_date, ot.commission, ot.account_id AS account_id, a.account_name AS account_name FROM option_trades ot LEFT JOIN accounts a ON a.id = ot.account_id WHERE ot.user_id = ? AND ot.is_open = 1 ORDER BY ot.expiration_date, ot.ticker', [userId]],
     ['SELECT id, user_id, ticker, strategy_type, strike_price, strike_price_2, short_strike, long_strike, premium, premium_2, quantity, expiration_date, commission FROM option_trades WHERE user_id = ? AND is_open = 1 ORDER BY expiration_date, ticker', [userId]],
   ], warnings, 'Open option trades')
   const since = new Date(new Date(today + 'T00:00:00Z').getTime() - 30 * 86400000).toISOString().slice(0, 10)

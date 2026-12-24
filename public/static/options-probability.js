@@ -37,7 +37,7 @@
   }
   var FLAG_LABELS = { expired: 'expired', dte21: '21 days', itm: 'in the money', assign: 'called away', assignloss: 'assign at a loss', failing: 'failing', shares: 'share count', profit50: '50% reached', earnings: 'earnings', exdiv: 'ex-dividend', stale: 'old prices' }
 
-  function strikes(p) { return p.spread ? escapeHtml(p.shortStrike) + ' / ' + escapeHtml(p.longStrike) : escapeHtml(p.shortStrike) + (p.coveredBasis ? ' (cost ' + escapeHtml(Number(p.coveredBasis).toFixed(2)) + (p.intent === 'WHEEL' ? ', wheel' : p.sticker ? ', target ' + escapeHtml(Number(p.sticker).toFixed(2)) : '') + ')' : '') }
+  function strikes(p) { return p.spread ? escapeHtml(p.shortStrike) + ' / ' + escapeHtml(p.longStrike) : escapeHtml(p.shortStrike) + (p.coveredBasis ? ' (' + (p.intent === 'WHEEL' ? 'Wheel' : 'Stockpiling') + ', cost ' + escapeHtml(Number(p.coveredBasis).toFixed(2)) + (p.intent !== 'WHEEL' && p.sticker ? ', target ' + escapeHtml(Number(p.sticker).toFixed(2)) : '') + ')' : '') }
 
   function summaryHtml(d) {
     var s = d.summary

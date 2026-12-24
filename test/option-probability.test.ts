@@ -45,6 +45,8 @@ beforeAll(async () => {
   otherId = await trade(2, 'ZZZ', 'SELLING_PUT', 50, null, 1, null, inDays(30))
   ccId = await trade(1, 'WHL', 'COVERED_CALL', 100, null, 1, null, inDays(30))
   await DB().prepare("INSERT INTO stock_holdings (user_id, ticker, account_id, total_shares, average_price, is_open, opened_date, strategy_type) VALUES (1, 'WHL', ?, 200, 92, 1, ?, 'WHEEL')").bind(accountId, ago(40)).run()
+  // the same ticker held in another account as Stockpiling at a much higher cost: the call must be judged against its own account's lot
+  await DB().prepare("INSERT INTO stock_holdings (user_id, ticker, account_id, total_shares, average_price, is_open, opened_date, strategy_type) VALUES (1, 'WHL', ?, 500, 150, 1, ?, 'STOCKPILING')").bind((await DB().prepare("INSERT INTO accounts (user_id, account_name, account_type) VALUES (1, 'Other TFSA', 'TFSA')").run()).meta.last_row_id, ago(40)).run()
   // closed history for user 1: six losing puts so "your history" is used
   for (const pl of [100, -200, -300, -100, -100, -250, -150]) {
     await DB().prepare("INSERT INTO option_trades (user_id, ticker, strategy_type, strike_price, premium, quantity, expiration_date, account_type, trade_date, is_open, profit_loss) VALUES (1, 'OLD', 'SELLING_PUT', 40, 1, 1, ?, 'RRSP', ?, 0, ?)").bind(ago(60), ago(90), pl).run()

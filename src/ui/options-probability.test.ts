@@ -53,7 +53,7 @@ describe('Options probability tab', () => {
     await w().loadOptionsProbability()
     const row = document.querySelector('[data-row="3"]')!
     expect(row.querySelector('[data-cc-odds]')!.textContent).toContain('called away 69%'); expect(row.querySelector('[data-cc-odds]')!.textContent).toContain('keep shares 31%')
-    expect(row.textContent).toContain('cost 140.00, wheel'); expect(row.textContent).toContain('if called away (a win)'); expect(row.textContent).toContain('$4,500')
+    expect(row.textContent).toContain('Wheel, cost 140.00'); expect(row.textContent).toContain('if called away (a win)'); expect(row.textContent).toContain('$4,500')
     expect(row.textContent).toContain('n/a: outcomes are exact')
     expect(row.querySelector('[data-level]')!.getAttribute('data-level')).toBe('strong')
     expect(row.querySelector('[data-flag="assign"]')!.textContent).toBe('called away')
@@ -63,7 +63,7 @@ describe('Options probability tab', () => {
       flags: [{ key: 'failing', level: 'warn', text: 'Failing: in the money and 40% below your target of 120.00' }] })]) })
     await w().loadOptionsProbability()
     const row = document.querySelector('[data-row="5"]')!
-    expect(row.textContent).toContain('cost 60.00, target 120.00'); expect(row.textContent).toContain('if called away (below your target)')
+    expect(row.textContent).toContain('Stockpiling, cost 60.00, target 120.00'); expect(row.textContent).toContain('if called away (below your target)')
     expect(row.querySelector('[data-flag="failing"]')!.getAttribute('title')).toContain('40% below your target')
     expect(row.querySelector('[data-level]')!.getAttribute('data-level')).toBe('weak')
     expect(row.querySelector('[data-wrong]')!.className).toContain('text-amber-700')      // money, but not the plan
