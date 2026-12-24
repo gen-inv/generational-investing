@@ -126,6 +126,36 @@ export function shortOptionAnalysis(a: ShortOptionInput) {
   return { probWorthless, probItm: a.absDelta, profitIfWorthless, resultIfItmModel, expectedModel, resultIfItmHistory, expectedHistory, historyN: h ? h.n : 0, historyLosers: h ? h.losers : 0, plNow, captured }
 }
 
+// ---------- covered call judged against what the shares cost ----------
+// Wheel covered calls are often sold in the money on purpose: being called away at a strike above your cost is the win.
+// So when the cost of the shares is known, the two outcomes are exact: the call expires (keep the premium and the shares) or the shares are
+// sold at the strike (premium plus the gain on the shares). Chance called away = |delta|. What the shares do in between is not modelled.
+export const STOCKPILE_ACCEPT = 0.95    // a Stockpiling call may be called away if its strike is at least this share of the stock's target (sticker) price
+export const NEAR_MONEY_DELTA = 0.35    // "approaching the money": delta at or above this, or already in the money
+// Is being called away what this call is for? Wheel holdings: yes. Stockpiling holdings: only at a strike at or near the target (sticker) price.
+export function callIntent(holdingStrategy: string | null | undefined, strike: number, sticker: number | null | undefined) {
+  const intent: 'WHEEL' | 'STOCKPILING' = String(holdingStrategy || '').toUpperCase() === 'WHEEL' ? 'WHEEL' : 'STOCKPILING'
+  const strikeVsSticker = sticker && sticker > 0 ? strike / sticker : null
+  const assignmentIntended = intent === 'WHEEL' || (strikeVsSticker !== null && strikeVsSticker >= STOCKPILE_ACCEPT)
+  return { intent, assignmentIntended, strikeVsSticker }
+}
+export interface CoveredCallBasisInput {
+  contracts: number; premium: number; commission: number; strike: number; basis: number; absDelta: number
+  currentClose?: number | null; closeCommissionEstimate?: number
+  assignmentIntended?: boolean      // default true: judge assignment as a win when it makes money
+}
+export function coveredCallWithBasis(a: CoveredCallBasisInput) {
+  const c = Math.max(0, Math.trunc(num(a.contracts)))
+  const pAssigned = Math.min(1, Math.max(0, a.absDelta)), pKeep = 1 - pAssigned
+  const keepResult = r2(a.premium * CONTRACT * c - num(a.commission))
+  const calledResult = r2((a.strike - a.basis + a.premium) * CONTRACT * c - num(a.commission))
+  const assignmentWins = a.assignmentIntended !== false && calledResult > 0
+  const expected = r2(pKeep * keepResult + pAssigned * calledResult)
+  const plNow = a.currentClose != null ? r2((a.premium - a.currentClose) * CONTRACT * c - num(a.commission) - num(a.closeCommissionEstimate)) : null
+  const captured = a.currentClose != null && a.premium > 0 ? Math.max(-9.99, (a.premium - a.currentClose) / a.premium) : null
+  return { pAssigned, pKeep, probProfit: assignmentWins ? 1 : pKeep, keepResult, calledResult, assignmentWins, expected, plNow, captured }
+}
+
 // ---------- credit spread ----------
 // short strike nearer the money than the long one. Put spread: short strike above the long. Call spread: short strike below the long.
 export function spreadIsCall(shortStrike: number, longStrike: number): boolean { return shortStrike < longStrike }

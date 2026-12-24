@@ -5,7 +5,7 @@ import { bsPrice, legGreeks } from './option-prob'
 const TODAY = '2026-12-23'
 
 // a tiny stand-in for D1: answers by what the SQL text contains
-function fakeDb(data: { open?: any[]; snaps?: any[]; closed?: any[]; companies?: any[]; divs?: any[]; failOn?: string }) {
+function fakeDb(data: { open?: any[]; snaps?: any[]; closed?: any[]; companies?: any[]; divs?: any[]; holdings?: any[]; stickers?: any[]; failOn?: string }) {
   const writes: { sql: string; args: any[] }[] = []
   const answer = (sql: string, args: any[]) => {
     if (data.failOn && sql.includes(data.failOn)) throw new Error('no such table')
@@ -13,6 +13,8 @@ function fakeDb(data: { open?: any[]; snaps?: any[]; closed?: any[]; companies?:
     if (sql.includes('is_open = 0')) return data.closed || []
     if (sql.includes('FROM companies')) return data.companies || []
     if (sql.includes('dividend_repository')) return data.divs || []
+    if (sql.includes('FROM stock_holdings')) return data.holdings || []
+    if (sql.includes('FROM valuations')) return data.stickers || []
     if (sql.includes('FROM option_trades') && sql.includes('WHERE id = ?')) return (data.open || []).filter((r) => r.id === args[0])
     if (sql.includes('FROM option_trades')) return data.open || []
     return []
@@ -150,7 +152,7 @@ describe('storeSnapshots', () => {
 })
 
 describe('buildOptionProbReport', () => {
-  const build = (data: any, px?: any) => buildOptionProbReport({ db: fakeDb(data), userId: 1, today: TODAY, px })
+  const build = (data: any, px?: any) => buildOptionProbReport({ db: fakeDb(data), researchDb: data.stickers ? fakeDb(data) : undefined, userId: 1, today: TODAY, px })
   const nflxSnap = () => snap({ option_trade_id: 2, stock_close: 63.2, short_close: 0.89, short_iv: 0.472, short_delta: 0.196 })
 
   it("Rob's NFLX covered call: chance of profit is 1 - delta and the premium is the profit if it expires worthless", async () => {
@@ -219,6 +221,103 @@ describe('buildOptionProbReport', () => {
     expect(p.expectedHistory).not.toBeNull()
     expect(many.summary.expectedHistoryCount).toBe(1)
     expect(historyGroup('SELLING_PUT_LONG_TERM')).toBe('PUT'); expect(historyGroup('IRON_CONDOR')).toBeNull()
+  })
+  describe('covered calls against the cost of the shares', () => {
+    const lot = (o: any = {}) => ({ ticker: 'NFLX', account_id: 5, total_shares: 300, average_price: 60, strategy_type: 'WHEEL', ...o })
+    const itmSnap = (o: any = {}) => snap({ option_trade_id: 2, stock_close: 74, short_close: 3.1, short_iv: 0.3, short_delta: 0.7, ...o })
+    it('strike above your cost: assignment is the win, so the chance of profit is 100% and the outcomes are exact', async () => {
+      const r = await build({ open: [cc({ account_id: 5 })], snaps: [itmSnap()], holdings: [lot()] })
+      const p = r.positions[0]
+      expect(p).toMatchObject({ calledAway: true, coveredBasis: 60, assignmentWins: true, probProfit: 1 })
+      expect(p.probAssigned).toBeCloseTo(0.7, 10); expect(p.probKeep).toBeCloseTo(0.3, 10)
+      expect(p.maxProfit).toBe(327)                          // keep the shares and the premium: 1.10 x 300 less 3
+      expect(p.worstCase).toBe(3927)                         // called away at 72: (72 - 60 + 1.10) x 300 less 3
+      expect(p.expectedModel).toBeCloseTo(0.3 * 327 + 0.7 * 3927, 1)
+      expect(p.expectedHistory).toBeNull()
+      const keys = p.flags.map((f: any) => f.key)
+      expect(keys).toContain('assign'); expect(keys).not.toContain('itm'); expect(keys).not.toContain('assignloss')
+    })
+    it('strike below your cost: the loss that assignment locks in is shown and flagged, and the chance of profit is the chance it expires', async () => {
+      const r = await build({ open: [cc({ account_id: 5 })], snaps: [itmSnap()], holdings: [lot({ average_price: 80 })] })
+      const p = r.positions[0]
+      expect(p.assignmentWins).toBe(false)
+      expect(p.probProfit).toBeCloseTo(0.3, 10)
+      expect(p.worstCase).toBe(-2073)                        // (72 - 80 + 1.10) x 300 = -2070, less 3
+      expect(p.flags.map((f: any) => f.key)).toEqual(expect.arrayContaining(['assignloss', 'itm']))
+    })
+    it('uses the holding in the same account, else the weighted average of every open lot of that ticker', async () => {
+      const lots = [lot({ account_id: 5, total_shares: 100, average_price: 50 }), lot({ account_id: 6, total_shares: 300, average_price: 70 })]
+      const same = await build({ open: [cc({ account_id: 6 })], snaps: [itmSnap()], holdings: lots })
+      expect(same.positions[0].coveredBasis).toBe(70)
+      const other = await build({ open: [cc({ account_id: 99 })], snaps: [itmSnap()], holdings: lots })
+      expect(other.positions[0].coveredBasis).toBe(65)       // (100 x 50 + 300 x 70) / 400
+      const none = await build({ open: [cc()], snaps: [itmSnap()], holdings: lots })
+      expect(none.positions[0].coveredBasis).toBe(65)
+    })
+    it('warns when fewer shares are on file than the contracts cover', async () => {
+      const r = await build({ open: [cc({ account_id: 5 })], snaps: [itmSnap()], holdings: [lot({ total_shares: 100 })] })
+      expect(r.positions[0].flags.map((f: any) => f.key)).toContain('shares')
+    })
+    describe('Stockpiling holdings: being called away is not the plan', () => {
+      const stock = (o: any = {}) => lot({ strategy_type: 'STOCKPILING', ...o })
+      const sticker = (v: number) => [{ symbol: 'NFLX', sticker: v }]
+      it('a strike far below the target price, in the money: failing, and the chance of profit is only the chance it expires', async () => {
+        const r = await build({ open: [cc({ account_id: 5 })], snaps: [itmSnap()], holdings: [stock()], stickers: sticker(120) })
+        const p = r.positions[0]
+        expect(p).toMatchObject({ intent: 'STOCKPILING', sticker: 120, assignmentIntended: false, assignmentWins: false })
+        expect(p.strikeVsSticker).toBeCloseTo(0.6, 10)
+        expect(p.probProfit).toBeCloseTo(0.3, 10)
+        expect(p.calledNote).toBe('if called away (below your target)')
+        const f = p.flags.find((x: any) => x.key === 'failing')
+        expect(f.level).toBe('warn'); expect(f.text).toMatch(/40% below your target of 120\.00/)
+        expect(p.flags.map((x: any) => x.key)).not.toContain('assign')
+      })
+      it('approaching the money counts: delta 0.35 or more is failing even out of the money', async () => {
+        const near = await build({ open: [cc({ account_id: 5 })], snaps: [itmSnap({ stock_close: 64, short_delta: 0.36 })], holdings: [stock()], stickers: sticker(120) })
+        expect(near.positions[0].flags.map((x: any) => x.key)).toContain('failing')
+        const far = await build({ open: [cc({ account_id: 5 })], snaps: [itmSnap({ stock_close: 55, short_delta: 0.12 })], holdings: [stock()], stickers: sticker(120) })
+        expect(far.positions[0].flags.map((x: any) => x.key)).not.toContain('failing')
+        expect(far.positions[0].probProfit).toBeCloseTo(0.88, 10)
+      })
+      it('a strike at or near the target price is fine to be called away at', async () => {
+        const r = await build({ open: [cc({ account_id: 5 })], snaps: [itmSnap()], holdings: [stock()], stickers: sticker(74) })
+        const p = r.positions[0]
+        expect(p).toMatchObject({ assignmentIntended: true, assignmentWins: true, probProfit: 1, calledNote: 'if called away (a win)' })
+        expect(p.flags.map((x: any) => x.key)).toEqual(expect.arrayContaining(['assign'])); expect(p.flags.map((x: any) => x.key)).not.toContain('failing')
+      })
+      it('no target price on file: assignment is not assumed to be fine, and the flag says why it cannot judge', async () => {
+        const r = await build({ open: [cc({ account_id: 5 })], snaps: [itmSnap()], holdings: [stock()], stickers: [] })
+        const p = r.positions[0]
+        expect(p.sticker).toBeNull(); expect(p.assignmentIntended).toBe(false); expect(p.probProfit).toBeCloseTo(0.3, 10)
+        expect(p.calledNote).toBe('if called away (not the plan)')
+        expect(p.flags.find((x: any) => x.key === 'failing').text).toMatch(/no target price on file/)
+      })
+      it('a missing strategy on the holding is treated as Stockpiling; mixed lots follow the larger share', async () => {
+        const none = await build({ open: [cc({ account_id: 5 })], snaps: [itmSnap()], holdings: [lot({ strategy_type: null })], stickers: sticker(120) })
+        expect(none.positions[0].intent).toBe('STOCKPILING')
+        const mixed = await build({ open: [cc({ account_id: 5 })], snaps: [itmSnap()], holdings: [lot({ total_shares: 100 }), stock({ total_shares: 200 })], stickers: sticker(120) })
+        expect(mixed.positions[0].intent).toBe('STOCKPILING')
+        const wheelMajority = await build({ open: [cc({ account_id: 5 })], snaps: [itmSnap()], holdings: [lot({ total_shares: 200 }), stock({ total_shares: 100 })], stickers: sticker(120) })
+        expect(wheelMajority.positions[0].intent).toBe('WHEEL')
+      })
+      it('a Wheel call is never marked failing', async () => {
+        const r = await build({ open: [cc({ account_id: 5 })], snaps: [itmSnap()], holdings: [lot()], stickers: sticker(120) })
+        expect(r.positions[0].flags.map((x: any) => x.key)).not.toContain('failing'); expect(r.positions[0].intent).toBe('WHEEL')
+      })
+      it('a Wheel call with a strike below your cost still warns that assignment locks in a loss', async () => {
+        const r = await build({ open: [cc({ account_id: 5 })], snaps: [itmSnap()], holdings: [lot({ average_price: 80 })] })
+        expect(r.positions[0].calledNote).toBe('if called away (a loss)'); expect(r.positions[0].flags.map((x: any) => x.key)).toContain('assignloss')
+      })
+    })
+    it('with no holding on file the call is judged on its own, like a put', async () => {
+      const r = await build({ open: [cc()], snaps: [itmSnap()], holdings: [lot({ ticker: 'OTHER' })] })
+      expect(r.positions[0]).toMatchObject({ calledAway: false, coveredBasis: null })
+      expect(r.positions[0].probProfit).toBeCloseTo(0.3, 10)
+    })
+    it('puts and spreads never look at holdings', async () => {
+      const r = await build({ open: [put()], snaps: [snap()], holdings: [lot({ ticker: 'ABC' })] })
+      expect(r.positions[0].calledAway).toBe(false)
+    })
   })
   it('a query that fails becomes a warning, not a crash', async () => {
     const r = await build({ open: [put()], failOn: 'option_snapshots' })

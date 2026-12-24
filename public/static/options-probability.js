@@ -35,9 +35,9 @@
     var c = (FLAG_COLORS[f.level] || FLAG_COLORS.info).split('|')
     return '<span data-flag="' + escapeHtml(f.key) + '" title="' + escapeHtml(f.text) + '" style="display:inline-block;background:' + c[0] + ';color:' + c[1] + ';padding:1px 7px;border-radius:9999px;font-size:11px;font-weight:600;margin:1px 3px 1px 0;white-space:nowrap">' + escapeHtml(FLAG_LABELS[f.key] || f.key) + '</span>'
   }
-  var FLAG_LABELS = { expired: 'expired', dte21: '21 days', itm: 'in the money', profit50: '50% reached', earnings: 'earnings', exdiv: 'ex-dividend', stale: 'old prices' }
+  var FLAG_LABELS = { expired: 'expired', dte21: '21 days', itm: 'in the money', assign: 'called away', assignloss: 'assign at a loss', failing: 'failing', shares: 'share count', profit50: '50% reached', earnings: 'earnings', exdiv: 'ex-dividend', stale: 'old prices' }
 
-  function strikes(p) { return p.spread ? escapeHtml(p.shortStrike) + ' / ' + escapeHtml(p.longStrike) : escapeHtml(p.shortStrike) }
+  function strikes(p) { return p.spread ? escapeHtml(p.shortStrike) + ' / ' + escapeHtml(p.longStrike) : escapeHtml(p.shortStrike) + (p.coveredBasis ? ' (cost ' + escapeHtml(Number(p.coveredBasis).toFixed(2)) + (p.intent === 'WHEEL' ? ', wheel' : p.sticker ? ', target ' + escapeHtml(Number(p.sticker).toFixed(2)) : '') + ')' : '') }
 
   function summaryHtml(d) {
     var s = d.summary
@@ -80,12 +80,13 @@
     }
     var stock = '<td class="px-3 py-2 whitespace-nowrap">' + escapeHtml(Number(p.stock).toFixed(2)) + '<div class="text-xs ' + (p.source === 'price-now' ? 'text-blue-700 font-semibold' : 'text-gray-500') + '">' + (p.source === 'price-now' ? 'price now' : 'close ' + escapeHtml(p.snapDate)) + '</div></td>'
     var delta = '<td class="px-3 py-2">' + escapeHtml(Number(p.absDelta).toFixed(2)) + '<div class="text-xs text-gray-500">' + (p.iv === null || p.iv === undefined ? 'IV n/a' : 'IV ' + escapeHtml((p.iv * 100).toFixed(0)) + '%') + '</div></td>'
-    var prob = '<td class="px-3 py-2">' + chip(p.probProfit) + (p.spread ? '<div class="text-xs text-gray-500 mt-1" data-spread-odds>between ' + escapeHtml(pct(p.probBetween)) + ' &middot; max loss ' + escapeHtml(pct(p.probMax)) + '</div>' : '') + '</td>'
+    var prob = '<td class="px-3 py-2">' + chip(p.probProfit) + (p.spread ? '<div class="text-xs text-gray-500 mt-1" data-spread-odds>between ' + escapeHtml(pct(p.probBetween)) + ' &middot; max loss ' + escapeHtml(pct(p.probMax)) + '</div>' : '') +
+      (p.calledAway ? '<div class="text-xs text-gray-500 mt-1" data-cc-odds>called away ' + escapeHtml(pct(p.probAssigned)) + ' &middot; keep shares ' + escapeHtml(pct(p.probKeep)) + '</div>' : '') + '</td>'
     var keep = '<td class="px-3 py-2 text-green-700">' + escapeHtml(money(p.maxProfit)) + '</td>'
-    var wrong = '<td class="px-3 py-2 text-red-700">' + escapeHtml(money(p.worstCase)) + '<div class="text-xs text-gray-500">' + (p.spread ? 'max loss' : 'average if ITM') + '</div></td>'
+    var wrong = '<td class="px-3 py-2 ' + (p.calledAway ? (p.assignmentWins ? 'text-green-700' : p.worstCase > 0 ? 'text-amber-700' : 'text-red-700') : p.worstCase > 0 ? 'text-green-700' : 'text-red-700') + '" data-wrong>' + escapeHtml(money(p.worstCase)) + '<div class="text-xs text-gray-500">' + (p.spread ? 'max loss' : p.calledAway ? escapeHtml(p.calledNote || (p.assignmentWins ? 'if called away (a win)' : 'if called away (a loss)')) : 'average if ITM') + '</div></td>'
     var em = '<td class="px-3 py-2 font-semibold ' + tone(p.expectedModel) + '">' + escapeHtml(money(p.expectedModel)) + '</td>'
     var eh = '<td class="px-3 py-2 font-semibold ' + tone(p.expectedHistory) + '" data-expected-history>' + (p.expectedHistory === null || p.expectedHistory === undefined
-      ? '<span class="text-gray-400 font-normal text-xs">' + (p.spread ? 'thin history' : 'needs ' + Math.max(0, 5 - (p.history.losers || 0)) + ' more losers') + '</span>' : escapeHtml(money(p.expectedHistory))) + '</td>'
+      ? '<span class="text-gray-400 font-normal text-xs">' + (p.spread ? 'thin history' : p.calledAway ? 'n/a: outcomes are exact' : 'needs ' + Math.max(0, 5 - (p.history.losers || 0)) + ' more losers') + '</span>' : escapeHtml(money(p.expectedHistory))) + '</td>'
     var pl = '<td class="px-3 py-2 ' + tone(p.plNow) + '">' + escapeHtml(money(p.plNow)) + (p.plEstimated ? ' <span class="text-xs text-blue-700">est.</span>' : '') + '<div class="text-xs text-gray-500">' + (p.captured === null || p.captured === undefined ? '' : escapeHtml(Math.round(p.captured * 100)) + '% captured') + '</div></td>'
     var fl = '<td class="px-3 py-2">' + (p.flags.length ? p.flags.map(flagChip).join('') : '<span class="text-gray-400">-</span>') + '</td>'
     return '<tr data-row="' + escapeHtml(p.id) + '" data-priced="yes" class="border-b hover:bg-gray-50">' + head + exp + stock + delta + prob + keep + wrong + em + eh + pl + fl + '<td class="px-3 py-2">' + pxCell(p) + '</td></tr>'
@@ -116,7 +117,7 @@
       '<p><b>Chance of profit</b> is 1 minus the short option\'s delta: the chance it expires worthless. The chance the stock <i>touches</i> the strike on the way is roughly double that, so a trade can be under pressure and still finish profitable. For a credit spread the three odds are: full credit (1 minus the short delta), max loss (the long leg\'s delta) and in between, which is valued at the halfway point.</p>' +
       '<p><b>Delta and volatility are not live.</b> The nightly job takes the last daily close of each option and its stock and solves for the volatility that fits (the free data plan has no greeks). Type a stock price in <b>Price now</b> and the trade is re-worked at that price with the same volatility; its P/L is then an estimate.</p>' +
       '<p><b>Expected (model)</b> = chance of profit x premium kept, plus the rest x the average loss the model gives when the stock finishes beyond the strike. <b>Expected (your history)</b> swaps in your own average losing trade of that kind, once you have at least 5 losers. Your closed losses are mostly trades you bought back, so they understate what an assignment through a big drop would cost.</p>' +
-      '<p>Covered calls show the option leg only: if the call is assigned your shares are sold at the strike, which this does not count. Weekend and holiday gaps mean prices can be a few days old; trades with earnings or an ex-dividend date before expiry are flagged.</p></div>'
+      '<p><b>Covered calls</b> are judged by what the holding is for. On a <b>Wheel</b> holding, being called away is the goal: above your cost (the average price of the open holding, same account first) it is a win and the row shows 100% chance of profit, split into called away and keep shares; below your cost it shows the loss assignment locks in. On a <b>Stockpiling</b> holding being called away is only acceptable at a strike within 5% of the stock\'s target (sticker) price; otherwise the chance of profit is the chance it expires, and the row is flagged <b>failing</b> once it is in the money or at 0.35 delta or more. P/L now is the option leg only, and what the shares do while you hold them is not counted. Without a matching holding the call is judged on its own, like a put. Weekend and holiday gaps mean prices can be a few days old; trades with earnings or an ex-dividend date before expiry are flagged.</p></div>'
   }
 
   function render(d) {

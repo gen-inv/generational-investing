@@ -2,7 +2,7 @@
 // The nightly GitHub Action fetches daily closes (Massive) and posts them here; the maths (implied volatility, delta) is done on the
 // site with src/lib/option-prob.ts so there is one tested copy of it. One row per open trade per day is kept in option_snapshots.
 import {
-  contractTicker, daysBetween, legGreeks, bsPrice, deltaAt, spreadIsCall, historyStats, shortOptionAnalysis, creditSpreadAnalysis,
+  contractTicker, daysBetween, legGreeks, bsPrice, deltaAt, spreadIsCall, historyStats, shortOptionAnalysis, creditSpreadAnalysis, coveredCallWithBasis, callIntent, NEAR_MONEY_DELTA,
   RISK_FREE, HISTORY_MIN_LOSERS, type HistoryStat,
 } from './option-prob'
 
@@ -167,7 +167,7 @@ export function parsePx(q: string | undefined | null): Record<number, number> {
 const money = (n: number) => Math.round(n * 100) / 100
 export const KIND: Record<string, string> = { SELLING_PUT: 'Short put', SELLING_PUT_WHEEL: 'Short put (Wheel)', SELLING_PUT_LONG_TERM: 'Short put (long term)', COVERED_CALL: 'Covered call' }
 
-export async function buildOptionProbReport(deps: { db: any; userId: number; today: string; px?: Record<number, number> }) {
+export async function buildOptionProbReport(deps: { db: any; researchDb?: any; userId: number; today: string; px?: Record<number, number> }) {
   const { db, userId, today } = deps
   const px = deps.px || {}
   const warnings: string[] = []
@@ -180,6 +180,13 @@ export async function buildOptionProbReport(deps: { db: any; userId: number; tod
   const closed = await rows(db, [['SELECT strategy_type, profit_loss, quantity FROM option_trades WHERE user_id = ? AND is_open = 0 AND profit_loss IS NOT NULL', [userId]]], warnings, 'Closed trades')
   const comp = await rows(db, [['SELECT ticker, next_earnings_date FROM companies WHERE user_id = ?', [userId]]], warnings, 'Earnings dates')
   const divs = await rows(db, [['SELECT ticker, ex_date, amount FROM dividend_repository WHERE ex_date >= ?', [today]]], warnings, 'Ex-dividend dates')
+  const holdings = await rows(db, [['SELECT ticker, account_id, total_shares, average_price, strategy_type FROM stock_holdings WHERE user_id = ? AND is_open = 1', [userId]]], warnings, 'Share holdings')
+  // the target (sticker) price from the research database, for Stockpiling calls
+  const stickers = new Map<string, number>()
+  if (deps.researchDb) {
+    const sx = await rows(deps.researchDb, [['SELECT c.symbol AS symbol, v.blended_sticker AS sticker FROM valuations v JOIN companies c ON c.id = v.company_id WHERE v.valuation_date = (SELECT MAX(v2.valuation_date) FROM valuations v2 WHERE v2.company_id = v.company_id)', []]], warnings, 'Sticker prices')
+    for (const x of sx) if (Number(x.sticker) > 0) stickers.set(String(x.symbol).toUpperCase(), Number(x.sticker))
+  }
 
   const good = new Map<number, any>(), bad = new Map<number, any>()
   for (const s of snaps) {
@@ -190,6 +197,17 @@ export async function buildOptionProbReport(deps: { db: any; userId: number; tod
   for (const c of comp) if (c.next_earnings_date) earn.set(String(c.ticker).toUpperCase(), String(c.next_earnings_date).slice(0, 10))
   const exDiv = new Map<string, string>()
   for (const d of divs) { const k = String(d.ticker).toUpperCase(), ex = String(d.ex_date).slice(0, 10); if (!exDiv.has(k) || ex < (exDiv.get(k) as string)) exDiv.set(k, ex) }
+
+  // what the shares cost: same account first, else every open lot of that ticker
+  const basisFor = (ticker: string, accountId: any): { basis: number; shares: number; strategy: string } | null => {
+    const mine = holdings.filter((h) => String(h.ticker).toUpperCase() === ticker && Number(h.total_shares) > 0 && Number(h.average_price) > 0)
+    const sameAccount = accountId !== null && accountId !== undefined ? mine.filter((h) => Number(h.account_id) === Number(accountId)) : []
+    const lots = sameAccount.length ? sameAccount : mine
+    const shares = lots.reduce((s, h) => s + Number(h.total_shares), 0)
+    if (!(shares > 0)) return null
+    const wheelShares = lots.filter((h) => String(h.strategy_type || '').toUpperCase() === 'WHEEL').reduce((s, h) => s + Number(h.total_shares), 0)
+    return { basis: lots.reduce((s, h) => s + Number(h.total_shares) * Number(h.average_price), 0) / shares, shares, strategy: wheelShares * 2 >= shares ? 'WHEEL' : 'STOCKPILING' }
+  }
 
   const perContract: Record<string, number[]> = { PUT: [], CC: [], SPREAD: [] }
   for (const r of closed) {
@@ -234,7 +252,11 @@ export async function buildOptionProbReport(deps: { db: any; userId: number; tod
         lClose = lIv && T > 0 ? bsPrice(lLeg.isCall, S, lLeg.strike, T, RISK_FREE, lIv) : Math.max(0, lLeg.isCall ? S - lLeg.strike : lLeg.strike - S)
       }
     }
-    const a: any = spread
+    const own = t.strategy === 'COVERED_CALL' ? basisFor(t.ticker, r.account_id) : null
+    const sticker = stickers.get(t.ticker) ?? null
+    const intent = own ? callIntent(own.strategy, sLeg.strike, sticker) : null
+    const cc: any = own ? coveredCallWithBasis({ contracts: t.contracts, premium: t.premium, commission: t.commission, strike: sLeg.strike, basis: own.basis, absDelta: sDelta, currentClose: sClose, assignmentIntended: intent!.assignmentIntended }) : null
+    const a: any = cc ? { ...cc, expectedModel: cc.expected, profitIfWorthless: cc.keepResult, resultIfItmModel: cc.calledResult, expectedHistory: null, probWorthless: cc.probProfit } : spread
       ? creditSpreadAnalysis({ contracts: t.contracts, shortPremium: t.premium, longPremium: t.premium2 as number, shortStrike: sLeg.strike, longStrike: (lLeg as Leg).strike, commission: t.commission, absDeltaShort: sDelta, absDeltaLong: lDelta as number, shortClose: sClose, longClose: lClose })
       : shortOptionAnalysis({ isCall: sLeg.isCall, contracts: t.contracts, premium: t.premium, commission: t.commission, S, K: sLeg.strike, T, iv: sIv, absDelta: sDelta, currentClose: sClose, history: history[group] })
     const itm = sLeg.isCall ? S > sLeg.strike : S < sLeg.strike
@@ -242,7 +264,16 @@ export async function buildOptionProbReport(deps: { db: any; userId: number; tod
     const flags: { key: string; level: string; text: string }[] = []
     if (dte < 0) flags.push({ key: 'expired', level: 'warn', text: 'Past its expiration date but still open: close it or record the assignment' })
     else if (dte <= 21) flags.push({ key: 'dte21', level: 'info', text: dte + ' days left: inside the 21-day mark, when gamma risk rises' })
-    if (itm) flags.push({ key: 'itm', level: 'warn', text: 'In the money at ' + S.toFixed(2) + ' against the ' + sLeg.strike + ' strike' })
+    if (itm && cc && cc.assignmentWins) flags.push({ key: 'assign', level: 'info', text: 'In the money at ' + S.toFixed(2) + ': expect to be called away at ' + sLeg.strike + ', about ' + money(cc.calledResult) + ' with the premium (your cost ' + own!.basis.toFixed(2) + ')' })
+    else if (itm) flags.push({ key: 'itm', level: 'warn', text: 'In the money at ' + S.toFixed(2) + ' against the ' + sLeg.strike + ' strike' })
+    if (cc && intent!.assignmentIntended && !cc.assignmentWins) flags.push({ key: 'assignloss', level: 'warn', text: 'Being called away at ' + sLeg.strike + ' is below your cost of ' + own!.basis.toFixed(2) + ': it locks in ' + money(cc.calledResult) + ' with the premium' })
+    // a Stockpiling call is not meant to be assigned, unless the strike is at or near your target price
+    if (cc && intent!.intent === 'STOCKPILING' && !intent!.assignmentIntended && (itm || sDelta >= NEAR_MONEY_DELTA)) {
+      flags.push({ key: 'failing', level: 'warn', text: intent!.strikeVsSticker !== null
+        ? 'Failing: ' + (itm ? 'in the money' : 'delta ' + sDelta.toFixed(2)) + ' and the ' + sLeg.strike + ' strike is ' + Math.round((1 - (intent!.strikeVsSticker as number)) * 100) + '% below your target of ' + (sticker as number).toFixed(2) + ', so being called away sells the shares cheaply'
+        : 'In the money or close to it on a Stockpiling holding, with no target price on file to say whether assignment is acceptable' })
+    }
+    if (own && t.strategy === 'COVERED_CALL' && own.shares < t.contracts * 100) flags.push({ key: 'shares', level: 'info', text: 'Only ' + Math.round(own.shares) + ' shares on file for ' + t.contracts + ' contracts' })
     if (a.captured !== null && a.captured !== undefined && a.captured >= 0.5) flags.push({ key: 'profit50', level: 'good', text: Math.round(a.captured * 100) + '% of the premium captured: past the 50% target' })
     const e = earn.get(t.ticker)
     if (e && e >= today && e <= t.expiration) flags.push({ key: 'earnings', level: 'warn', text: 'Earnings ' + e + ' fall before expiry; implied volatility will drop and the stock can gap' })
@@ -251,7 +282,10 @@ export async function buildOptionProbReport(deps: { db: any; userId: number; tod
     if (!manual && Number.isFinite(age) && age > STALE_AFTER_DAYS) flags.push({ key: 'stale', level: 'info', text: 'Prices are ' + age + ' days old (' + snap.snap_date + ')' })
     positions.push({
       ...base, priced: true, error: null, source: manual ? 'price-now' : 'close', snapDate: String(snap.snap_date), stock: money(S), manualPrice: manual ? S : null,
-      iv: sIv, absDelta: sDelta, probProfit: spread ? a.pFull : a.probWorthless, probBetween: spread ? a.pMid : null, probMax: spread ? a.pMax : null,
+      iv: sIv, absDelta: sDelta, probProfit: spread ? a.pFull : a.probWorthless,
+      calledAway: !!cc, coveredBasis: own ? Math.round(own.basis * 100) / 100 : null, intent: intent ? intent.intent : null, sticker, strikeVsSticker: intent ? intent.strikeVsSticker : null, assignmentIntended: intent ? intent.assignmentIntended : null,
+      calledNote: cc ? (cc.assignmentWins ? 'if called away (a win)' : !intent!.assignmentIntended ? (intent!.strikeVsSticker !== null ? 'if called away (below your target)' : 'if called away (not the plan)') : 'if called away (a loss)') : null,
+      assignmentWins: cc ? cc.assignmentWins : null, probAssigned: cc ? cc.pAssigned : null, probKeep: cc ? cc.pKeep : null, probBetween: spread ? a.pMid : null, probMax: spread ? a.pMax : null,
       maxProfit: spread ? a.maxProfit : a.profitIfWorthless, worstCase: spread ? a.maxLoss : a.resultIfItmModel,
       expectedModel: a.expectedModel !== undefined ? a.expectedModel : a.expected, expectedHistory: spread ? null : a.expectedHistory,
       plNow: a.plNow, plEstimated: manual, captured: a.captured, isCall: sLeg.isCall, flags,

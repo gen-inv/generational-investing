@@ -46,6 +46,33 @@ describe('Options probability tab', () => {
     expect(odds).toContain('between 18%'); expect(odds).toContain('max loss 12%')
     expect(document.querySelector('[data-row="2"]')!.textContent).toContain('95 / 90')
   })
+  it('covered calls show the called-away odds, the cost of the shares and an exact outcome', async () => {
+    const cc = putRow({ id: 3, kind: 'Covered call', strategy: 'COVERED_CALL', isCall: true, calledAway: true, coveredBasis: 140, intent: 'WHEEL', calledNote: 'if called away (a win)', assignmentWins: true, probProfit: 1, probAssigned: 0.69, probKeep: 0.31, worstCase: 4500, maxProfit: 949, expectedModel: 3900, expectedHistory: null,
+      flags: [{ key: 'assign', level: 'info', text: 'expect to be called away' }] })
+    get.mockResolvedValue({ data: report([cc]) })
+    await w().loadOptionsProbability()
+    const row = document.querySelector('[data-row="3"]')!
+    expect(row.querySelector('[data-cc-odds]')!.textContent).toContain('called away 69%'); expect(row.querySelector('[data-cc-odds]')!.textContent).toContain('keep shares 31%')
+    expect(row.textContent).toContain('cost 140.00, wheel'); expect(row.textContent).toContain('if called away (a win)'); expect(row.textContent).toContain('$4,500')
+    expect(row.textContent).toContain('n/a: outcomes are exact')
+    expect(row.querySelector('[data-level]')!.getAttribute('data-level')).toBe('strong')
+    expect(row.querySelector('[data-flag="assign"]')!.textContent).toBe('called away')
+  })
+  it('a Stockpiling call shows the target price and the failing chip', async () => {
+    get.mockResolvedValue({ data: report([putRow({ id: 5, kind: 'Covered call', calledAway: true, coveredBasis: 60, intent: 'STOCKPILING', sticker: 120, assignmentWins: false, calledNote: 'if called away (below your target)', probAssigned: 0.7, probKeep: 0.3, probProfit: 0.3, worstCase: 3900,
+      flags: [{ key: 'failing', level: 'warn', text: 'Failing: in the money and 40% below your target of 120.00' }] })]) })
+    await w().loadOptionsProbability()
+    const row = document.querySelector('[data-row="5"]')!
+    expect(row.textContent).toContain('cost 60.00, target 120.00'); expect(row.textContent).toContain('if called away (below your target)')
+    expect(row.querySelector('[data-flag="failing"]')!.getAttribute('title')).toContain('40% below your target')
+    expect(row.querySelector('[data-level]')!.getAttribute('data-level')).toBe('weak')
+    expect(row.querySelector('[data-wrong]')!.className).toContain('text-amber-700')      // money, but not the plan
+  })
+  it('a call that would be assigned below your cost says so', async () => {
+    get.mockResolvedValue({ data: report([putRow({ id: 4, kind: 'Covered call', calledAway: true, coveredBasis: 150, assignmentWins: false, probAssigned: 0.7, probKeep: 0.3, worstCase: -900 })]) })
+    await w().loadOptionsProbability()
+    expect(document.querySelector('[data-row="4"]')!.textContent).toContain('if called away (a loss)')
+  })
   it('colours the chance by band', () => {
     const f = w().OptionsProbability.levelFor
     expect([f(0.9), f(0.8), f(0.7), f(0.55), f(0.3), f(null)]).toEqual(['strong', 'strong', 'good', 'fair', 'weak', 'none'])

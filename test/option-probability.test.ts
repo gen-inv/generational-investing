@@ -6,7 +6,7 @@ import app from '../src/index'
 const DB = () => (env as any).DB
 const SECRET = 'cron-secret-for-tests'
 let token = '', otherToken = '', accountId = 0
-let putId = 0, spreadId = 0, ironId = 0, otherId = 0
+let putId = 0, spreadId = 0, ironId = 0, otherId = 0, ccId = 0
 
 const call = (path: string, method = 'GET', body?: any, auth = token) =>
   app.fetch(new Request('http://x' + path, {
@@ -43,6 +43,8 @@ beforeAll(async () => {
   spreadId = await trade(1, 'OPT', 'CREDIT_SPREAD', 95, 90, 2.5, 1.2, inDays(30))
   ironId = await trade(1, 'OPT', 'IRON_CONDOR', 95, 90, 1, 1, inDays(30))
   otherId = await trade(2, 'ZZZ', 'SELLING_PUT', 50, null, 1, null, inDays(30))
+  ccId = await trade(1, 'WHL', 'COVERED_CALL', 100, null, 1, null, inDays(30))
+  await DB().prepare("INSERT INTO stock_holdings (user_id, ticker, account_id, total_shares, average_price, is_open, opened_date, strategy_type) VALUES (1, 'WHL', ?, 200, 92, 1, ?, 'WHEEL')").bind(accountId, ago(40)).run()
   // closed history for user 1: six losing puts so "your history" is used
   for (const pl of [100, -200, -300, -100, -100, -250, -150]) {
     await DB().prepare("INSERT INTO option_trades (user_id, ticker, strategy_type, strike_price, premium, quantity, expiration_date, account_type, trade_date, is_open, profit_loss) VALUES (1, 'OLD', 'SELLING_PUT', 40, 1, 1, ?, 'RRSP', ?, 0, ?)").bind(ago(60), ago(90), pl).run()
@@ -53,7 +55,8 @@ const bars = (c: number, d = ago(1)) => [{ d, c }]
 const goodPost = () => ({ items: [
   { id: putId, stock: bars(100), short: bars(1.2) },
   { id: spreadId, stock: bars(100), short: bars(2.5), long: bars(1.2) },
-  { id: otherId, stock: bars(50), short: bars(1) },        // another user's trade is still priced by the job (it is cron, all users)
+  { id: otherId, stock: bars(50), short: bars(1) },
+  { id: ccId, stock: bars(104), short: bars(6) },        // another user's trade is still priced by the job (it is cron, all users)
 ] })
 
 describe('cron routes', () => {
@@ -75,7 +78,7 @@ describe('cron routes', () => {
   })
   it('saves the numbers it works out, one row per trade per day, and re-posting updates instead of duplicating', async () => {
     const first: any = await (await cron('/api/cron/option-snapshots', 'POST', goodPost())).json()
-    expect(first).toMatchObject({ stored: 3, errors: 0 })
+    expect(first).toMatchObject({ stored: 4, errors: 0 })
     await cron('/api/cron/option-snapshots', 'POST', goodPost())
     const rows: any = await DB().prepare('SELECT * FROM option_snapshots WHERE option_trade_id = ?').bind(putId).all()
     expect(rows.results.length).toBe(1)
@@ -102,7 +105,7 @@ describe('GET /api/reports/options-probability', () => {
     const res = await call('/api/reports/options-probability')
     expect(res.status).toBe(200)
     const r: any = await res.json()
-    expect(r.positions.map((p: any) => p.id).sort()).toEqual([putId, spreadId].sort())
+    expect(r.positions.map((p: any) => p.id).sort()).toEqual([putId, spreadId, ccId].sort())
     const p = r.positions.find((x: any) => x.id === putId)
     expect(p).toMatchObject({ priced: true, kind: 'Short put', ticker: 'OPT', contracts: 2 })
     expect(p.probProfit).toBeGreaterThan(0.5); expect(p.probProfit).toBeLessThan(1)
@@ -116,6 +119,14 @@ describe('GET /api/reports/options-probability', () => {
     expect(r.skipped.map((x: any) => x.id)).toEqual([ironId])
     expect(r.history.PUT.losers).toBe(6)
     expect(r.snapshotDate).toBe(ago(1))
+  })
+  it('a covered call is judged against the cost of the shares in the same account', async () => {
+    const r: any = await (await call('/api/reports/options-probability')).json()
+    const p = r.positions.find((x: any) => x.id === ccId)
+    expect(p).toMatchObject({ kind: 'Covered call', calledAway: true, coveredBasis: 92, intent: 'WHEEL', assignmentWins: true, probProfit: 1 })
+    expect(p.worstCase).toBe(Math.round(((100 - 92 + 1) * 200 - 2) * 100) / 100)     // 1.00 premium, 2 contracts, 2 commission
+    expect(p.expectedHistory).toBeNull()
+    expect(p.flags.map((f: any) => f.key)).toContain('assign')
   })
   it('does not show another user\'s trades', async () => {
     const r: any = await (await call('/api/reports/options-probability', 'GET', undefined, otherToken)).json()

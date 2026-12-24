@@ -36,7 +36,7 @@ routes.post('/api/cron/option-snapshots', async (c) => {
 routes.get('/api/reports/options-probability', authMiddleware, async (c) => {
   const userId = c.get('userId')
   try {
-    return c.json(await buildOptionProbReport({ db: c.env.DB, userId, today: todayUtc(), px: parsePx(c.req.query('px')) }))
+    return c.json(await buildOptionProbReport({ db: c.env.DB, researchDb: (c.env as any).RESEARCH_DB || null, userId, today: todayUtc(), px: parsePx(c.req.query('px')) }))
   } catch (error: any) {
     console.error('Options probability report failed:', error)
     return c.json({ error: 'Failed to build the options probability report', details: error && error.message }, 500)

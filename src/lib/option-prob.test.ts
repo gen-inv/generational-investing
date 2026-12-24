@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { normCdf, bsPrice, bsDelta, impliedVol, legGreeks, deltaAt, daysBetween, contractTicker, historyStats, shortOptionAnalysis, creditSpreadAnalysis, spreadIsCall, probItmModel, RISK_FREE } from './option-prob'
+import { coveredCallWithBasis, callIntent, STOCKPILE_ACCEPT, NEAR_MONEY_DELTA, normCdf, bsPrice, bsDelta, impliedVol, legGreeks, deltaAt, daysBetween, contractTicker, historyStats, shortOptionAnalysis, creditSpreadAnalysis, spreadIsCall, probItmModel, RISK_FREE } from './option-prob'
 
 describe('normal distribution and Black-Scholes', () => {
   it('normCdf matches known values', () => {
@@ -109,6 +109,53 @@ describe('single short option', () => {
     const p = probItmModel(false, 100, 95, 30 / 365, RISK_FREE, 0.35)
     expect(p).toBeGreaterThan(0.05); expect(p).toBeLessThan(0.4)
   })
+})
+
+describe('covered call against the cost of the shares', () => {
+  const base = { contracts: 2, premium: 1.5, commission: 2, strike: 100, basis: 90, absDelta: 0.7 }
+  it('strike above cost: being called away is a win, so both outcomes profit', () => {
+    const a = coveredCallWithBasis(base)
+    expect(a.assignmentWins).toBe(true); expect(a.probProfit).toBe(1)
+    expect(a.keepResult).toBe(298)
+    expect(a.calledResult).toBe(2298)          // (100 - 90 + 1.50) x 200 less 2
+    expect(a.expected).toBeCloseTo(0.3 * 298 + 0.7 * 2298, 1)
+  })
+  it('strike below cost: assignment locks in a loss and the chance of profit is the chance it expires', () => {
+    const a = coveredCallWithBasis({ ...base, strike: 85, absDelta: 0.6 })
+    expect(a.assignmentWins).toBe(false); expect(a.probProfit).toBeCloseTo(0.4, 10)
+    expect(a.calledResult).toBe(-702)          // (85 - 90 + 1.50) x 200 = -700, less 2
+    expect(a.expected).toBeCloseTo(0.4 * 298 + 0.6 * -702, 1)
+  })
+  it('the premium can carry a strike slightly under cost into a win', () => {
+    expect(coveredCallWithBasis({ ...base, strike: 89, commission: 0 }).assignmentWins).toBe(true)   // -1 + 1.50 > 0
+    expect(coveredCallWithBasis({ ...base, strike: 88, commission: 0 }).assignmentWins).toBe(false)
+  })
+  it('profit now and share of the premium captured are the option leg only', () => {
+    const a = coveredCallWithBasis({ ...base, currentClose: 6 })
+    expect(a.plNow).toBe(-902); expect(a.captured).toBeCloseTo(-3, 10)
+  })
+})
+
+describe('is being called away what the call is for?', () => {
+  it('wheel holdings: always', () => {
+    expect(callIntent('WHEEL', 50, 100)).toMatchObject({ intent: 'WHEEL', assignmentIntended: true })
+    expect(callIntent('wheel', 50, null).assignmentIntended).toBe(true)
+  })
+  it('stockpiling holdings: only at a strike at or near the target (sticker) price', () => {
+    expect(callIntent('STOCKPILING', 95, 100)).toMatchObject({ intent: 'STOCKPILING', assignmentIntended: true })
+    expect(callIntent('STOCKPILING', 94.9, 100).assignmentIntended).toBe(false)
+    expect(callIntent('STOCKPILING', 72, 100).strikeVsSticker).toBeCloseTo(0.72, 10)
+    expect(callIntent('STOCKPILING', 120, 100).assignmentIntended).toBe(true)
+  })
+  it('stockpiling or unknown strategy with no target on file: not intended, nothing to compare', () => {
+    expect(callIntent('STOCKPILING', 72, null)).toMatchObject({ assignmentIntended: false, strikeVsSticker: null })
+    expect(callIntent(null, 72, undefined).intent).toBe('STOCKPILING')
+  })
+  it('a call not meant to be assigned keeps the chance of profit at the chance it expires, even if the shares would sell above cost', () => {
+    const a = coveredCallWithBasis({ contracts: 1, premium: 1, commission: 0, strike: 100, basis: 90, absDelta: 0.8, assignmentIntended: false })
+    expect(a.assignmentWins).toBe(false); expect(a.probProfit).toBeCloseTo(0.2, 10); expect(a.calledResult).toBe(1100)
+  })
+  it('the thresholds are the documented ones', () => { expect(STOCKPILE_ACCEPT).toBe(0.95); expect(NEAR_MONEY_DELTA).toBe(0.35) })
 })
 
 describe('credit spread', () => {
