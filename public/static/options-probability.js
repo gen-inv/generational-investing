@@ -2,7 +2,8 @@
 // Delta and volatility are worked out nightly from the last daily closes (not live). "Price now" re-works one trade at a price you type.
 // Everything from the server is escaped before it touches the page.
 (function (root) {
-  var state = { data: null, px: {}, sortKey: 'dte', sortDir: 1, busy: false }
+  var state = { data: null, px: {}, sortKey: 'dte', sortDir: 1, busy: false, account: '', type: '' }
+  var TYPES = [['PUT', 'Short puts'], ['CC', 'Covered calls'], ['SPREAD', 'Credit spreads'], ['CONDOR', 'Iron condors']]
 
   // the page's logged-in client (app.js 'api'), the same one the other screens use
   function http() { return typeof api !== 'undefined' ? api : root.api }
@@ -38,6 +39,41 @@
   var FLAG_LABELS = { expired: 'expired', dte21: '21 days', itm: 'in the money', assign: 'called away', assignloss: 'assign at a loss', failing: 'failing', shares: 'share count', profit50: '50% reached', earnings: 'earnings', exdiv: 'ex-dividend', stale: 'old prices' }
 
   function strikes(p) { if (p.strikesText) return escapeHtml(p.strikesText); return p.spread ? escapeHtml(p.shortStrike) + ' / ' + escapeHtml(p.longStrike) : escapeHtml(p.shortStrike) + (p.coveredBasis ? ' (' + (p.intent === 'WHEEL' ? 'Wheel' : 'Stockpiling') + ', cost ' + escapeHtml(Number(p.coveredBasis).toFixed(2)) + (p.intent !== 'WHEEL' && p.sticker ? ', target ' + escapeHtml(Number(p.sticker).toFixed(2)) : '') + ')' : '') }
+
+  // the filters work on the rows already on the page (no new request): which account, which kind of trade
+  var NO_ACCOUNT = '(no account)'
+  function kindOf(p) { return p.condor ? 'CONDOR' : p.spread ? 'SPREAD' : p.strategy === 'COVERED_CALL' ? 'CC' : 'PUT' }
+  function accountOf(p) { return p.account || NO_ACCOUNT }
+  function accountsIn(rows) { var seen = {}; rows.forEach(function (p) { seen[accountOf(p)] = true }); return Object.keys(seen).sort() }
+  function filterRows(rows) {
+    return rows.filter(function (p) { return (!state.account || accountOf(p) === state.account) && (!state.type || kindOf(p) === state.type) })
+  }
+  // the same totals the server works out, for the rows left after filtering
+  function summaryFor(rows) {
+    var priced = rows.filter(function (p) { return p.priced })
+    var sum = function (f) { return Math.round(priced.reduce(function (t, p) { return t + (Number(f(p)) || 0) }, 0) * 100) / 100 }
+    return {
+      total: rows.length, priced: priced.length, maxProfitTotal: sum(function (p) { return p.maxProfit }), expectedModelTotal: sum(function (p) { return p.expectedModel }),
+      expectedHistoryTotal: sum(function (p) { return p.expectedHistory }), expectedHistoryCount: priced.filter(function (p) { return p.expectedHistory !== null && p.expectedHistory !== undefined }).length,
+      plNowTotal: sum(function (p) { return p.plNow }),
+      avgProbProfit: priced.length ? Math.round((priced.reduce(function (t, p) { return t + p.probProfit }, 0) / priced.length) * 1000) / 10 : null,
+      flagged: rows.filter(function (p) { return p.flags.some(function (f) { return f.level === 'warn' }) }).length
+    }
+  }
+  function filterHtml(d) {
+    if (!d.positions.length) return ''
+    var accounts = accountsIn(d.positions)
+    if (state.account && accounts.indexOf(state.account) < 0) state.account = ''
+    function opt(v, label, cur) { return '<option value="' + escapeHtml(v) + '"' + (v === cur ? ' selected' : '') + '>' + escapeHtml(label) + '</option>' }
+    state.accountList = accounts   // the account drop-down carries a position number, never the account name itself
+    var acc = '<select data-filter="account" class="border rounded px-2 py-1 text-sm">' + opt('', 'All accounts', state.account) + accounts.map(function (a, i) { return opt(String(i + 1), a, state.account === a ? String(i + 1) : '') }).join('') + '</select>'
+    var typ = '<select data-filter="type" class="border rounded px-2 py-1 text-sm">' + opt('', 'All trade types', state.type) + TYPES.map(function (t) { return opt(t[0], t[1], state.type) }).join('') + '</select>'
+    var shown = filterRows(d.positions).length
+    var active = state.account || state.type
+    return '<div class="flex flex-wrap items-center gap-3 mb-4 text-sm" data-filters><span class="text-gray-500">Show</span>' + acc + typ +
+      '<span class="text-gray-500" data-filter-count>' + (active ? escapeHtml(shown) + ' of ' + escapeHtml(d.positions.length) + ' positions' : escapeHtml(d.positions.length) + ' positions') + '</span>' +
+      (active ? '<button type="button" data-filter-reset class="text-blue-700 underline">Show all</button>' : '') + '</div>'
+  }
 
   function summaryHtml(d) {
     var s = d.summary
@@ -96,7 +132,7 @@
       if (c[0] === 'px') return '<th class="px-3 py-2 text-left whitespace-nowrap">' + escapeHtml(c[1]) + '</th>'
       return '<th class="px-3 py-2 text-left cursor-pointer select-none whitespace-nowrap" data-sort="' + c[0] + '">' + escapeHtml(c[1]) + (state.sortKey === c[0] ? (state.sortDir === 1 ? ' &#9650;' : ' &#9660;') : '') + '</th>'
     }).join('')
-    if (!d.positions.length) return '<div class="bg-white rounded-lg shadow p-6 text-center text-gray-500 mb-4">No open short puts, covered calls or credit spreads.</div>'
+    if (!d.positions.length) return '<div class="bg-white rounded-lg shadow p-6 text-center text-gray-500 mb-4">' + (d.filtered ? 'No positions match this filter.' : 'No open short puts, covered calls, credit spreads or iron condors.') + '</div>'
     return '<div class="bg-white rounded-lg shadow overflow-x-auto mb-4"><table class="w-full text-sm"><thead><tr class="bg-gray-100">' + head + '</tr></thead><tbody>' + sortRows(d.positions).map(rowHtml).join('') + '</tbody></table></div>'
   }
   function historyHtml(d) {
@@ -123,10 +159,12 @@
   function render(d) {
     state.data = d
     var el = root.document && root.document.getElementById('options-probability-content')
+    state.account = state.account && accountsIn(d.positions).indexOf(state.account) >= 0 ? state.account : ''
+    var rows = filterRows(d.positions)
     var asOf = d.snapshotDate ? 'prices as of the ' + escapeHtml(d.snapshotDate) + ' close' : 'no prices yet'
     var clear = Object.keys(state.px).length ? '<button type="button" data-px-reset class="text-sm text-blue-700 underline">Back to last close</button>' : ''
     var html = '<div class="flex flex-wrap items-center justify-between mb-4 gap-3"><div><h2 class="text-2xl font-bold text-brand-teal">Options probability</h2><div class="text-sm text-gray-500">Chance each open short option or credit spread finishes profitable, and what that is worth; ' + asOf + '</div></div>' + clear + '</div>' +
-      summaryHtml(d) + tableHtml(d) + historyHtml(d) + notesHtml(d)
+      filterHtml(d) + summaryHtml({ summary: summaryFor(rows) }) + tableHtml(Object.assign({}, d, { positions: rows, filtered: rows.length !== d.positions.length })) + historyHtml(d) + notesHtml(d)
     if (el) { el.innerHTML = html; bind(el) }
     return html
   }
@@ -135,12 +173,20 @@
     if (el._opBound) return
     el._opBound = true
     el.addEventListener('click', function (ev) {
-      var t = ev.target && ev.target.closest ? ev.target.closest('[data-px-go],[data-px-clear],[data-px-reset],[data-sort]') : null
+      var t = ev.target && ev.target.closest ? ev.target.closest('[data-px-go],[data-px-clear],[data-px-reset],[data-sort],[data-filter-reset]') : null
       if (!t) return
-      if (t.hasAttribute('data-px-go')) applyPrice(Number(t.getAttribute('data-px-go')))
+      if (t.hasAttribute('data-filter-reset')) { state.account = ''; state.type = ''; if (state.data) render(state.data) }
+      else if (t.hasAttribute('data-px-go')) applyPrice(Number(t.getAttribute('data-px-go')))
       else if (t.hasAttribute('data-px-clear')) clearPrice(Number(t.getAttribute('data-px-clear')))
       else if (t.hasAttribute('data-px-reset')) clearAll()
       else sort(t.getAttribute('data-sort'))
+    })
+    el.addEventListener('change', function (ev) {
+      var t = ev.target
+      if (!t || !t.getAttribute || !t.getAttribute('data-filter')) return
+      if (t.getAttribute('data-filter') === 'account') state.account = t.value ? (state.accountList || [])[Number(t.value) - 1] || '' : ''
+      else state.type = t.value
+      if (state.data) render(state.data)
     })
     el.addEventListener('keydown', function (ev) {
       var t = ev.target
@@ -181,4 +227,5 @@
   root.opClearPrice = clearPrice
   root.opClearAll = clearAll
   root.opSort = sort
+  root.opSetFilter = function (which, value) { state[which === 'account' ? 'account' : 'type'] = value || ''; if (state.data) render(state.data) }
 })(typeof window !== 'undefined' ? window : this)

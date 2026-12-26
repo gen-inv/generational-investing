@@ -46,6 +46,66 @@ describe('Options probability tab', () => {
     expect(odds).toContain('between 18%'); expect(odds).toContain('max loss 12%')
     expect(document.querySelector('[data-row="2"]')!.textContent).toContain('95 / 90')
   })
+  describe('filters', () => {
+    const mixed = () => report([
+      putRow({ id: 1, ticker: 'AAA', account: 'IB', maxProfit: 100, expectedModel: 50, plNow: 10, probProfit: 0.8 }),
+      putRow({ id: 2, ticker: 'BBB', account: 'TFSA', maxProfit: 200, expectedModel: 80, plNow: 20, probProfit: 0.6, flags: [{ key: 'itm', level: 'warn', text: 'x' }] }),
+      putRow({ id: 3, ticker: 'CCC', account: 'IB', kind: 'Covered call', strategy: 'COVERED_CALL', maxProfit: 300, expectedModel: 120, plNow: 30, probProfit: 1 }),
+      putRow({ id: 4, ticker: 'DDD', account: 'IB', kind: 'Iron condor', condor: true, spread: true, strikesText: 'put 1/2, call 3/4', maxProfit: 400, expectedModel: 90, plNow: 40, probProfit: 0.7, probBetween: 0.1, probMax: 0.2 }),
+      putRow({ id: 5, ticker: 'EEE', account: null, maxProfit: 50, expectedModel: 5, plNow: 5, probProfit: 0.9 }),
+    ])
+    const rows = () => Array.from(document.querySelectorAll('[data-row]')).map((r) => r.getAttribute('data-row'))
+    const pick = (which: string, value: string) => {
+      const sel = document.querySelector('[data-filter="' + which + '"]') as HTMLSelectElement
+      const o = Array.from(sel.options).find((x) => x.textContent === value || x.value === value)!
+      sel.value = o.value; sel.dispatchEvent(new Event('change', { bubbles: true }))
+    }
+    it('lists every account and trade type, and starts on all', async () => {
+      get.mockResolvedValue({ data: mixed() })
+      await w().loadOptionsProbability()
+      const accs = Array.from(document.querySelectorAll('[data-filter="account"] option')).map((o: any) => o.value)
+      expect(Array.from(document.querySelectorAll('[data-filter="account"] option')).map((o: any) => o.textContent)).toEqual(['All accounts', '(no account)', 'IB', 'TFSA']); expect(accs).toEqual(['', '1', '2', '3'])
+      expect(rows()).toEqual(['1', '2', '3', '4', '5'])
+      expect(text()).toContain('5 positions')
+    })
+    it('an account filter keeps that account\'s rows and the summary cards follow', async () => {
+      get.mockResolvedValue({ data: mixed() })
+      await w().loadOptionsProbability()
+      pick('account', 'IB')
+      expect(rows()).toEqual(['1', '3', '4'])
+      expect(text()).toContain('3 of 5 positions')
+      expect(text()).toContain('$800')                         // 100 + 300 + 400 maximum profit
+      expect(text()).toContain('of 3')                         // priced of total
+      expect(get).toHaveBeenCalledTimes(1)                     // no new request
+    })
+    it('a trade type filter, on its own and with an account', async () => {
+      get.mockResolvedValue({ data: mixed() })
+      await w().loadOptionsProbability()
+      pick('type', 'CONDOR'); expect(rows()).toEqual(['4'])
+      pick('type', 'CC'); expect(rows()).toEqual(['3'])
+      pick('type', 'PUT'); pick('account', 'TFSA'); expect(rows()).toEqual(['2'])
+      expect(text()).toContain('1 with a warning')
+    })
+    it('Show all clears both, a filter with no matches says so, and the choice survives a reload', async () => {
+      get.mockResolvedValue({ data: mixed() })
+      await w().loadOptionsProbability()
+      pick('type', 'CONDOR'); pick('account', 'TFSA')
+      expect(rows()).toEqual([]); expect(text()).toContain('No positions match this filter')
+      pick('account', 'IB')
+      await w().loadOptionsProbability()
+      expect(rows()).toEqual(['4'])                            // still IB + condors after the page reloads its data
+      ;(document.querySelector('[data-filter-reset]') as HTMLElement).click()
+      expect(rows()).toEqual(['1', '2', '3', '4', '5'])
+    })
+    it('an account that has gone from the data falls back to all', async () => {
+      get.mockResolvedValue({ data: mixed() })
+      await w().loadOptionsProbability()
+      pick('account', 'TFSA')
+      get.mockResolvedValue({ data: report([putRow({ id: 1, account: 'IB' })]) })
+      await w().loadOptionsProbability()
+      expect(rows()).toEqual(['1'])
+    })
+  })
   it('an iron condor shows both sides\' strikes and its combined odds', async () => {
     const ic = putRow({ id: 8, kind: 'Iron condor', condor: true, spread: true, strikesText: 'put 81/79, call 89.5/91.5', probProfit: 0.65, probBetween: 0.13, probMax: 0.22, maxProfit: 700, worstCase: -1300, history: { group: 'SPREAD', n: 0, losers: 0 } })
     get.mockResolvedValue({ data: report([ic]) })
@@ -150,7 +210,7 @@ describe('Options probability tab', () => {
   it('lists what is not covered and shows an empty state', async () => {
     get.mockResolvedValue({ data: report([], { skipped: [{ ticker: 'SPX', strategy: 'IRON_CONDOR' }] }) })
     await w().loadOptionsProbability()
-    expect(text()).toContain('No open short puts, covered calls or credit spreads')
+    expect(text()).toContain('No open short puts, covered calls, credit spreads or iron condors')
     expect(text()).toContain('Not covered here yet: SPX iron condor')
   })
   it('shows a message when the report fails to load', async () => {
