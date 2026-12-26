@@ -78,7 +78,7 @@ export async function addCompanyToRoster(env: any, userId: number, rawTicker: st
       // anyway, but checking first avoids relying on that as the only guard and lets us
       // stay silent (not an error) on a duplicate request.
       const alreadyQueued = await env.RESEARCH_DB.prepare(
-        "SELECT id FROM pending_research WHERE ticker = ? AND status IN ('pending', 'in_progress')"
+        "SELECT id FROM pending_research WHERE ticker = ? AND status IN ('pending', 'in_progress', 'awaiting_reply')"
       ).bind(ticker).first()
 
       if (!alreadyQueued) {

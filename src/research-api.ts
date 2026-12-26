@@ -485,11 +485,12 @@ researchApp.post('/update/:ticker', researchAccessMiddleware, async (c) => {
     }
   }
 
+  // Duplicate guard (2026-12-26): a run that is waiting for Rob's answer is still an active request.
   const alreadyQueued = await db.prepare(
-    "SELECT id FROM pending_research WHERE ticker = ? AND status IN ('pending', 'in_progress')"
-  ).bind(symbol).first()
+    "SELECT id, status FROM pending_research WHERE ticker = ? AND status IN ('pending', 'in_progress', 'awaiting_reply')"
+  ).bind(symbol).first() as any
   if (alreadyQueued) {
-    return c.json({ error: `${symbol} already has an active research request (status: pending/in_progress)` }, 409)
+    return c.json({ error: `${symbol} already has an active research request (status: ${alreadyQueued.status === 'awaiting_reply' ? 'waiting for your reply' : 'pending/in_progress'})` }, 409)
   }
 
   const result = await db.prepare(`
@@ -606,6 +607,14 @@ researchApp.post('/queue/:id/retry', researchAccessMiddleware, async (c) => {
   const row = await db.prepare('SELECT id, ticker FROM pending_research WHERE id = ?').bind(id).first()
   if (!row) {
     return c.json({ error: 'Queue entry not found' }, 404)
+  }
+
+  // Only one active request per ticker: retrying a cancelled or failed row while another is active would collide.
+  const otherActive = await db.prepare(
+    "SELECT id, status FROM pending_research WHERE ticker = ? AND id != ? AND status IN ('pending', 'in_progress', 'awaiting_reply')"
+  ).bind(row.ticker, id).first() as any
+  if (otherActive) {
+    return c.json({ error: `${row.ticker} already has an active research request (id ${otherActive.id}, ${otherActive.status}); cancel that one first` }, 409)
   }
 
   await db.prepare(`
@@ -780,9 +789,19 @@ researchApp.post('/queue/:id/record-reply', researchAuthMiddleware, async (c) =>
     return c.json({ error: `Queue entry is not awaiting a reply (status: ${row.status})` }, 409)
   }
 
-  await db.prepare(`
-    UPDATE pending_research SET awaiting_reply_response = ?, status = 'pending' WHERE id = ?
-  `).bind(response, id).run()
+  try {
+    await db.prepare(`
+      UPDATE pending_research SET awaiting_reply_response = ?, status = 'pending' WHERE id = ?
+    `).bind(response, id).run()
+  } catch (e: any) {
+    // Say why instead of a bare 500, so the orchestrator's log shows the real reason (2026-12-26).
+    const msg = String(e && e.message ? e.message : e)
+    console.error('record-reply failed:', msg)
+    const duplicate = /UNIQUE/i.test(msg)
+    return c.json({ error: duplicate
+      ? `Could not record the reply: another active request for ${row.ticker} already exists. Cancel the duplicate on the Research Queue page.`
+      : `Could not record the reply: ${msg}` }, duplicate ? 409 : 500)
+  }
 
   return c.json({ success: true, ticker: row.ticker, status: 'pending' })
 })
