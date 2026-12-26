@@ -5,6 +5,8 @@ import {
   contractTicker, daysBetween, legGreeks, bsPrice, deltaAt, spreadIsCall, historyStats, shortOptionAnalysis, creditSpreadAnalysis, coveredCallWithBasis, callIntent, NEAR_MONEY_DELTA,
   RISK_FREE, HISTORY_MIN_LOSERS, type HistoryStat,
 } from './option-prob'
+import { loadRealizedSells } from './stock-pl'
+import { costBasisPerShare } from './cost-basis'
 
 export const SUPPORTED = ['SELLING_PUT', 'SELLING_PUT_WHEEL', 'SELLING_PUT_LONG_TERM', 'COVERED_CALL', 'CREDIT_SPREAD']
 export const STALE_AFTER_DAYS = 4      // a snapshot older than this is flagged as stale on the report
@@ -180,7 +182,16 @@ export async function buildOptionProbReport(deps: { db: any; researchDb?: any; u
   const closed = await rows(db, [['SELECT strategy_type, profit_loss, quantity FROM option_trades WHERE user_id = ? AND is_open = 0 AND profit_loss IS NOT NULL', [userId]]], warnings, 'Closed trades')
   const comp = await rows(db, [['SELECT ticker, next_earnings_date FROM companies WHERE user_id = ?', [userId]]], warnings, 'Earnings dates')
   const divs = await rows(db, [['SELECT ticker, ex_date, amount FROM dividend_repository WHERE ex_date >= ?', [today]]], warnings, 'Ex-dividend dates')
-  const holdings = await rows(db, [['SELECT ticker, account_id, total_shares, average_price, strategy_type FROM stock_holdings WHERE user_id = ? AND is_open = 1', [userId]]], warnings, 'Share holdings')
+  // premium-adjusted cost: dividends, covered-call and put premiums, and the result of shares already sold are folded in by the same rule Reports > Positions uses (lib/cost-basis.ts)
+  const holdings = await rows(db, [
+    ["SELECT sh.id AS id, sh.ticker, sh.account_id, sh.total_shares, sh.average_price, sh.strategy_type, (SELECT COALESCE(SUM(cba.amount), 0) FROM cost_basis_adjustments cba WHERE cba.holding_id = sh.id AND cba.adjustment_type IN ('DIVIDEND', 'COVERED_CALL', 'SELLING_PUT')) AS total_adjustments FROM stock_holdings sh WHERE sh.user_id = ? AND sh.is_open = 1", [userId]],
+    ['SELECT ticker, account_id, total_shares, average_price, strategy_type FROM stock_holdings WHERE user_id = ? AND is_open = 1', [userId]],
+  ], warnings, 'Share holdings')
+  const realizedByHolding = new Map<number, number>()
+  if (holdings.length) {
+    try { for (const s of await loadRealizedSells(db, userId)) realizedByHolding.set(Number(s.holding_id), (realizedByHolding.get(Number(s.holding_id)) || 0) + Number(s.realized_pl || 0)) }
+    catch (e: any) { warnings.push('Results of shares already sold could not be read (' + String((e && e.message) || e).slice(0, 120) + '); cost is shown without them') }
+  }
   // the target (sticker) price from the research database, for Stockpiling calls
   const stickers = new Map<string, number>()
   if (deps.researchDb) {
@@ -199,14 +210,23 @@ export async function buildOptionProbReport(deps: { db: any; researchDb?: any; u
   for (const d of divs) { const k = String(d.ticker).toUpperCase(), ex = String(d.ex_date).slice(0, 10); if (!exDiv.has(k) || ex < (exDiv.get(k) as string)) exDiv.set(k, ex) }
 
   // what the shares cost: same account first, else every open lot of that ticker
-  const basisFor = (ticker: string, accountId: any): { basis: number; shares: number; strategy: string } | null => {
+  const basisFor = (ticker: string, accountId: any): { basis: number; avg: number; shares: number; strategy: string } | null => {
     const mine = holdings.filter((h) => String(h.ticker).toUpperCase() === ticker && Number(h.total_shares) > 0 && Number(h.average_price) > 0)
     const sameAccount = accountId !== null && accountId !== undefined ? mine.filter((h) => Number(h.account_id) === Number(accountId)) : []
     const lots = sameAccount.length ? sameAccount : mine
     const shares = lots.reduce((s, h) => s + Number(h.total_shares), 0)
     if (!(shares > 0)) return null
     const wheelShares = lots.filter((h) => String(h.strategy_type || '').toUpperCase() === 'WHEEL').reduce((s, h) => s + Number(h.total_shares), 0)
-    return { basis: lots.reduce((s, h) => s + Number(h.total_shares) * Number(h.average_price), 0) / shares, shares, strategy: wheelShares * 2 >= shares ? 'WHEEL' : 'STOCKPILING' }
+    const lotBasis = (h: any) => {
+      const adj = Number(h.total_adjustments) || 0, sold = h.id !== undefined ? realizedByHolding.get(Number(h.id)) || 0 : 0
+      const b = costBasisPerShare(Number(h.average_price), Number(h.total_shares), adj, sold)
+      return Number.isFinite(b) ? b : Number(h.average_price)
+    }
+    return {
+      basis: lots.reduce((s, h) => s + Number(h.total_shares) * lotBasis(h), 0) / shares,
+      avg: lots.reduce((s, h) => s + Number(h.total_shares) * Number(h.average_price), 0) / shares,
+      shares, strategy: wheelShares * 2 >= shares ? 'WHEEL' : 'STOCKPILING',
+    }
   }
 
   const perContract: Record<string, number[]> = { PUT: [], CC: [], SPREAD: [] }
@@ -283,7 +303,7 @@ export async function buildOptionProbReport(deps: { db: any; researchDb?: any; u
     positions.push({
       ...base, priced: true, error: null, source: manual ? 'price-now' : 'close', snapDate: String(snap.snap_date), stock: money(S), manualPrice: manual ? S : null,
       iv: sIv, absDelta: sDelta, probProfit: spread ? a.pFull : a.probWorthless,
-      calledAway: !!cc, coveredBasis: own ? Math.round(own.basis * 100) / 100 : null, intent: intent ? intent.intent : null, sticker, strikeVsSticker: intent ? intent.strikeVsSticker : null, assignmentIntended: intent ? intent.assignmentIntended : null,
+      calledAway: !!cc, coveredBasis: own ? Math.round(own.basis * 100) / 100 : null, averagePrice: own ? Math.round(own.avg * 100) / 100 : null, intent: intent ? intent.intent : null, sticker, strikeVsSticker: intent ? intent.strikeVsSticker : null, assignmentIntended: intent ? intent.assignmentIntended : null,
       calledNote: cc ? (cc.assignmentWins ? 'if called away (a win)' : !intent!.assignmentIntended ? (intent!.strikeVsSticker !== null ? 'if called away (below your target)' : 'if called away (not the plan)') : 'if called away (a loss)') : null,
       assignmentWins: cc ? cc.assignmentWins : null, probAssigned: cc ? cc.pAssigned : null, probKeep: cc ? cc.pKeep : null, probBetween: spread ? a.pMid : null, probMax: spread ? a.pMax : null,
       maxProfit: spread ? a.maxProfit : a.profitIfWorthless, worstCase: spread ? a.maxLoss : a.resultIfItmModel,

@@ -5,7 +5,7 @@ import { bsPrice, legGreeks } from './option-prob'
 const TODAY = '2026-12-23'
 
 // a tiny stand-in for D1: answers by what the SQL text contains
-function fakeDb(data: { open?: any[]; snaps?: any[]; closed?: any[]; companies?: any[]; divs?: any[]; holdings?: any[]; stickers?: any[]; failOn?: string }) {
+function fakeDb(data: { open?: any[]; snaps?: any[]; closed?: any[]; companies?: any[]; divs?: any[]; holdings?: any[]; stickers?: any[]; sells?: any[]; failOn?: string }) {
   const writes: { sql: string; args: any[] }[] = []
   const answer = (sql: string, args: any[]) => {
     if (data.failOn && sql.includes(data.failOn)) throw new Error('no such table')
@@ -13,6 +13,7 @@ function fakeDb(data: { open?: any[]; snaps?: any[]; closed?: any[]; companies?:
     if (sql.includes('is_open = 0')) return data.closed || []
     if (sql.includes('FROM companies')) return data.companies || []
     if (sql.includes('dividend_repository')) return data.divs || []
+    if (sql.includes('FROM stock_transactions')) return data.sells || []
     if (sql.includes('FROM stock_holdings')) return data.holdings || []
     if (sql.includes('FROM valuations')) return data.stickers || []
     if (sql.includes('FROM option_trades') && sql.includes('WHERE id = ?')) return (data.open || []).filter((r) => r.id === args[0])
@@ -253,6 +254,34 @@ describe('buildOptionProbReport', () => {
       expect(other.positions[0].coveredBasis).toBe(65)       // (100 x 50 + 300 x 70) / 400
       const none = await build({ open: [cc()], snaps: [itmSnap()], holdings: lots })
       expect(none.positions[0].coveredBasis).toBe(65)
+    })
+    describe('premium-adjusted cost', () => {
+      it('dividends and option premiums on the holding lower the cost used (same rule as Reports > Positions)', async () => {
+        const r = await build({ open: [cc({ account_id: 5 })], snaps: [itmSnap()], holdings: [lot({ id: 7, total_shares: 300, average_price: 60, total_adjustments: 900 })] })
+        expect(r.positions[0].coveredBasis).toBe(57)            // (60 x 300 - 900) / 300
+        expect(r.positions[0].averagePrice).toBe(60)
+      })
+      it('the result of shares already sold raises the cost after a loss and lowers it after a gain', async () => {
+        const sells = (price: number) => [
+          { id: 1, holding_id: 7, transaction_type: 'BUY', shares: 100, price_per_share: 50, transaction_date: '2026-01-05', commission: 0 },
+          { id: 2, holding_id: 7, transaction_type: 'SELL', shares: 50, price_per_share: price, transaction_date: '2026-02-05', commission: 0 },
+        ]
+        const h = [lot({ id: 7, total_shares: 50, average_price: 50, total_adjustments: 0 })]
+        const loss = await build({ open: [cc({ account_id: 5, quantity: 1 })], snaps: [itmSnap()], holdings: h, sells: sells(40) })
+        expect(loss.positions[0].coveredBasis).toBe(60)         // sold 50 at 40: -500 spread over the 50 left
+        const gain = await build({ open: [cc({ account_id: 5, quantity: 1 })], snaps: [itmSnap()], holdings: h, sells: sells(60) })
+        expect(gain.positions[0].coveredBasis).toBe(40)
+      })
+      it('lots are weighted by shares after each is adjusted', async () => {
+        const lots = [lot({ id: 1, account_id: 5, total_shares: 100, average_price: 50, total_adjustments: 500 }), lot({ id: 2, account_id: 5, total_shares: 300, average_price: 70, total_adjustments: 0 })]
+        const r = await build({ open: [cc({ account_id: 5 })], snaps: [itmSnap()], holdings: lots })
+        expect(r.positions[0].coveredBasis).toBe(63.75)         // (100 x 45 + 300 x 70) / 400
+      })
+      it('still works when the adjustment columns or the transactions cannot be read', async () => {
+        const r = await build({ open: [cc({ account_id: 5 })], snaps: [itmSnap()], holdings: [lot()], failOn: 'FROM stock_transactions' })
+        expect(r.positions[0].coveredBasis).toBe(60)
+        expect(r.warnings.join(' ')).toContain('already sold')
+      })
     })
     it('warns when fewer shares are on file than the contracts cover', async () => {
       const r = await build({ open: [cc({ account_id: 5 })], snaps: [itmSnap()], holdings: [lot({ total_shares: 100 })] })

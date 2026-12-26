@@ -130,6 +130,19 @@ describe('GET /api/reports/options-probability', () => {
     expect(p.expectedHistory).toBeNull()
     expect(p.flags.map((f: any) => f.key)).toContain('assign')
   })
+  it('the cost of the shares is premium-adjusted, as on Reports > Positions', async () => {
+    // 200 shares at 100 less 800 of dividends and option premiums = 96 a share (created here so the other tests' trade lists stay as they are)
+    const adjCcId = (await DB().prepare('INSERT INTO option_trades (user_id, ticker, strategy_type, strike_price, premium, quantity, expiration_date, account_type, trade_date, is_open, account_id, commission) VALUES (1, ?, ?, 110, 1, 2, ?, ?, ?, 1, ?, 2)')
+      .bind('ADJ', 'COVERED_CALL', inDays(30), 'RRSP', ago(10), accountId).run()).meta.last_row_id
+    const adjHolding = (await DB().prepare("INSERT INTO stock_holdings (user_id, ticker, account_id, total_shares, average_price, is_open, opened_date, strategy_type) VALUES (1, 'ADJ', ?, 200, 100, 1, ?, 'WHEEL')").bind(accountId, ago(40)).run()).meta.last_row_id
+    await DB().prepare("INSERT INTO cost_basis_adjustments (user_id, holding_id, adjustment_type, amount, adjustment_date) VALUES (1, ?, 'DIVIDEND', 300, ?)").bind(adjHolding, ago(20)).run()
+    await DB().prepare("INSERT INTO cost_basis_adjustments (user_id, holding_id, adjustment_type, amount, adjustment_date) VALUES (1, ?, 'COVERED_CALL', 500, ?)").bind(adjHolding, ago(15)).run()
+    await cron('/api/cron/option-snapshots', 'POST', { items: [{ id: adjCcId, stock: bars(104), short: bars(2.5) }] })
+    const r: any = await (await call('/api/reports/options-probability')).json()
+    const p = r.positions.find((x: any) => x.id === adjCcId)
+    expect(p).toMatchObject({ calledAway: true, coveredBasis: 96, averagePrice: 100 })
+    await DB().prepare('UPDATE option_trades SET is_open = 0 WHERE id = ?').bind(adjCcId).run()
+  })
   it('does not show another user\'s trades', async () => {
     const r: any = await (await call('/api/reports/options-probability', 'GET', undefined, otherToken)).json()
     expect(r.positions.map((p: any) => p.id)).toEqual([otherId])
