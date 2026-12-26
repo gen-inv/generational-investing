@@ -17,7 +17,7 @@ const cron = (path: string, method = 'GET', body?: any) => call(path, method, bo
 
 const MIGRATION = `CREATE TABLE IF NOT EXISTS option_snapshots (
   option_trade_id INTEGER NOT NULL, snap_date TEXT NOT NULL, user_id INTEGER NOT NULL, ticker TEXT NOT NULL,
-  stock_close REAL, short_close REAL, long_close REAL, short_iv REAL, short_delta REAL, long_iv REAL, long_delta REAL, dte INTEGER, error TEXT,
+  stock_close REAL, short_close REAL, long_close REAL, short_iv REAL, short_delta REAL, long_iv REAL, long_delta REAL, dte INTEGER, short2_close REAL, long2_close REAL, short2_iv REAL, short2_delta REAL, long2_iv REAL, long2_delta REAL, error TEXT,
   created_at TEXT DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY (option_trade_id, snap_date))`
 const today = () => new Date().toISOString().slice(0, 10)
 const inDays = (n: number) => new Date(Date.now() + n * 86400000).toISOString().slice(0, 10)
@@ -142,6 +142,20 @@ describe('GET /api/reports/options-probability', () => {
     const p = r.positions.find((x: any) => x.id === adjCcId)
     expect(p).toMatchObject({ calledAway: true, coveredBasis: 96, averagePrice: 100 })
     await DB().prepare('UPDATE option_trades SET is_open = 0 WHERE id = ?').bind(adjCcId).run()
+  })
+  it('an iron condor is priced on all four legs and shown as one row', async () => {
+    const c = (await DB().prepare('INSERT INTO option_trades (user_id, ticker, strategy_type, strike_price, strike_price_2, strike_price_3, strike_price_4, premium, premium_2, premium_3, premium_4, quantity, expiration_date, account_type, trade_date, is_open, account_id, commission) VALUES (1, ?, ?, 89.5, 91.5, 81, 79, 0.75, 0.44, 0.97, 0.58, 10, ?, ?, ?, 1, ?, 0)')
+      .bind('XRT', 'IRON_CONDOR', inDays(30), 'RRSP', ago(5), accountId).run()).meta.last_row_id
+    const list: any = await (await cron('/api/cron/option-snapshots/positions')).json()
+    expect(list.positions.find((p: any) => p.id === c).legs.map((l: any) => l.role)).toEqual(['short', 'long', 'short2', 'long2'])
+    const out: any = await (await cron('/api/cron/option-snapshots', 'POST', { items: [{ id: c, stock: bars(85), short: bars(0.5), long: bars(0.2), short2: bars(0.6), long2: bars(0.3) }] })).json()
+    expect(out).toMatchObject({ stored: 1, errors: 0 })
+    const r: any = await (await call('/api/reports/options-probability')).json()
+    const p = r.positions.find((x: any) => x.id === c)
+    expect(p).toMatchObject({ priced: true, kind: 'Iron condor', condor: true, strikesText: 'put 81/79, call 89.5/91.5' })
+    expect(p.maxProfit).toBe(700); expect(p.worstCase).toBe(-1300)
+    expect(p.probProfit + p.probBetween + p.probMax).toBeCloseTo(1, 6)
+    await DB().prepare('UPDATE option_trades SET is_open = 0 WHERE id = ?').bind(c).run()
   })
   it('does not show another user\'s trades', async () => {
     const r: any = await (await call('/api/reports/options-probability', 'GET', undefined, otherToken)).json()

@@ -362,3 +362,60 @@ describe('buildOptionProbReport', () => {
     expect(g.absDelta).toBeCloseTo(0.196, 3)
   })
 })
+
+describe('iron condors', () => {
+  const condor = (o: any = {}) => ({ id: 9, user_id: 1, ticker: 'xrt', strategy_type: 'IRON_CONDOR', strike_price: 89.5, strike_price_2: 91.5, strike_price_3: 81, strike_price_4: 79,
+    premium: 0.75, premium_2: 0.44, premium_3: 0.97, premium_4: 0.58, quantity: 10, expiration_date: '2027-01-29', commission: 0, account_name: 'IB', ...o })
+  it('four legs in two pairs; call or put comes from the strikes, whichever side is stored first', () => {
+    const t = targetFromRow(condor())!
+    expect(t.legs.map((l) => [l.role, l.isCall, l.strike])).toEqual([['short', true, 89.5], ['long', true, 91.5], ['short2', false, 81], ['long2', false, 79]])
+    expect(t.legs[2].contract).toBe('O:XRT270129P00081000')
+    const flipped = targetFromRow(condor({ strike_price: 81, strike_price_2: 79, strike_price_3: 89.5, strike_price_4: 91.5, premium: 0.97, premium_2: 0.58, premium_3: 0.75, premium_4: 0.44 }))!
+    expect(flipped.legs.map((l) => l.isCall)).toEqual([false, false, true, true])
+  })
+  it('skips a condor with a missing leg, two pairs of the same kind, or flat strikes', () => {
+    expect(targetFromRow(condor({ strike_price_4: null }))).toBeNull()
+    expect(targetFromRow(condor({ premium_3: null }))).toBeNull()
+    expect(targetFromRow(condor({ strike_price_3: 100, strike_price_4: 105 }))).toBeNull()
+    expect(targetFromRow(condor({ strike_price_2: 89.5 }))).toBeNull()
+  })
+  it('the nightly list asks for all four contracts', async () => {
+    const list = await listSnapshotTargets(fakeDb({ open: [condor()] }), TODAY)
+    expect(list.positions[0].legs.map((l: any) => l.role)).toEqual(['short', 'long', 'short2', 'long2'])
+  })
+  const day = '2026-12-22'
+  const bar = (c: number) => [{ d: day, c }]
+  const post = () => ({ id: 9, stock: bar(85), short: bar(0.5), long: bar(0.2), short2: bar(0.6), long2: bar(0.3) })
+  it('a posted day is stored with the second pair in its own columns', async () => {
+    const db = fakeDb({ open: [condor()] })
+    const out = await storeSnapshots(db, [post()], TODAY)
+    expect(out).toMatchObject({ stored: 1, errors: 0 })
+    const w = db.writes.find((x) => x.sql.includes('INSERT INTO option_snapshots (option_trade_id, snap_date, user_id, ticker, stock_close'))!
+    expect(w.args.length).toBe(18)
+    expect(w.args[12]).toBe(0.6); expect(w.args[13]).toBe(0.3)      // short2_close, long2_close
+    expect(w.args[15]).toBeGreaterThan(0); expect(w.args[15]).toBeLessThan(1)   // short2_delta
+  })
+  it('a condor missing a leg\'s prices gets an error row, not numbers', async () => {
+    const db = fakeDb({ open: [condor()] })
+    const out = await storeSnapshots(db, [{ ...post(), long2: [] }], TODAY)
+    expect(out.errors).toBe(1)
+  })
+  const condorSnap = (o: any = {}) => ({ option_trade_id: 9, snap_date: day, stock_close: 85, short_close: 0.5, long_close: 0.2, short_iv: 0.3, short_delta: 0.15, long_iv: 0.3, long_delta: 0.1,
+    short2_close: 0.6, long2_close: 0.3, short2_iv: 0.3, short2_delta: 0.2, long2_iv: 0.3, long2_delta: 0.12, error: null, ...o })
+  it('the report shows one row with both sides, the combined odds and the credit', async () => {
+    const r = await buildOptionProbReport({ db: fakeDb({ open: [condor()], snaps: [condorSnap()] }), userId: 1, today: TODAY })
+    const p = r.positions[0]
+    expect(p).toMatchObject({ priced: true, kind: 'Iron condor', condor: true, spread: true, strikesText: 'put 81/79, call 89.5/91.5', contracts: 10 })
+    expect(p.premium).toBe(0.7)
+    expect(p.probProfit).toBeCloseTo(0.65, 10)
+    expect(p.probProfit + p.probBetween + p.probMax).toBeCloseTo(1, 10)
+    expect(p.maxProfit).toBe(700); expect(p.worstCase).toBe(-1300)
+    expect(p.plNow).toBe(100)                                // (0.70 - ((0.5 - 0.2) + (0.6 - 0.3))) x 1000 = 100
+  })
+  it('"price now" re-works all four legs and flags a stock past a short strike', async () => {
+    const r = await buildOptionProbReport({ db: fakeDb({ open: [condor()], snaps: [condorSnap()] }), userId: 1, today: TODAY, px: { 9: 95 } })
+    const p = r.positions[0]
+    expect(p.source).toBe('price-now'); expect(p.probProfit).toBeLessThan(0.65)
+    expect(p.flags.map((f: any) => f.key)).toContain('itm')
+  })
+})

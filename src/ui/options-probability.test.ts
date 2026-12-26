@@ -46,6 +46,14 @@ describe('Options probability tab', () => {
     expect(odds).toContain('between 18%'); expect(odds).toContain('max loss 12%')
     expect(document.querySelector('[data-row="2"]')!.textContent).toContain('95 / 90')
   })
+  it('an iron condor shows both sides\' strikes and its combined odds', async () => {
+    const ic = putRow({ id: 8, kind: 'Iron condor', condor: true, spread: true, strikesText: 'put 81/79, call 89.5/91.5', probProfit: 0.65, probBetween: 0.13, probMax: 0.22, maxProfit: 700, worstCase: -1300, history: { group: 'SPREAD', n: 0, losers: 0 } })
+    get.mockResolvedValue({ data: report([ic]) })
+    await w().loadOptionsProbability()
+    const row = document.querySelector('[data-row="8"]')!
+    expect(row.textContent).toContain('put 81/79, call 89.5/91.5'); expect(row.textContent).toContain('Iron condor'); expect(row.textContent).toContain('65%')
+    expect(row.querySelector('[data-spread-odds]')!.textContent).toContain('between 13%'); expect(row.textContent).toContain('max loss 22%')
+  })
   it('covered calls show the called-away odds, the cost of the shares and an exact outcome', async () => {
     const cc = putRow({ id: 3, kind: 'Covered call', strategy: 'COVERED_CALL', isCall: true, calledAway: true, coveredBasis: 140, intent: 'WHEEL', calledNote: 'if called away (a win)', assignmentWins: true, probProfit: 1, probAssigned: 0.69, probKeep: 0.31, worstCase: 4500, maxProfit: 949, expectedModel: 3900, expectedHistory: null,
       flags: [{ key: 'assign', level: 'info', text: 'expect to be called away' }] })

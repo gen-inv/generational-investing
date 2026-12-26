@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { coveredCallWithBasis, callIntent, STOCKPILE_ACCEPT, NEAR_MONEY_DELTA, normCdf, bsPrice, bsDelta, impliedVol, legGreeks, deltaAt, daysBetween, contractTicker, historyStats, shortOptionAnalysis, creditSpreadAnalysis, spreadIsCall, probItmModel, RISK_FREE } from './option-prob'
+import { coveredCallWithBasis, callIntent, STOCKPILE_ACCEPT, NEAR_MONEY_DELTA, normCdf, bsPrice, bsDelta, impliedVol, legGreeks, deltaAt, daysBetween, contractTicker, historyStats, shortOptionAnalysis, creditSpreadAnalysis, ironCondorAnalysis, spreadIsCall, probItmModel, RISK_FREE } from './option-prob'
 
 describe('normal distribution and Black-Scholes', () => {
   it('normCdf matches known values', () => {
@@ -188,5 +188,34 @@ describe('credit spread', () => {
     const a = creditSpreadAnalysis({ ...base, absDeltaShort: 0.1, absDeltaLong: 0.5 })
     expect(a.pFull + a.pMid + a.pMax).toBeCloseTo(1, 10)
     expect(a.pMid).toBeGreaterThanOrEqual(0)
+  })
+})
+
+describe('ironCondorAnalysis', () => {
+  const put = { shortStrike: 81, longStrike: 79, shortPremium: 0.97, longPremium: 0.58, absDeltaShort: 0.15, absDeltaLong: 0.10 }
+  const call = { shortStrike: 89.5, longStrike: 91.5, shortPremium: 0.75, longPremium: 0.44, absDeltaShort: 0.2, absDeltaLong: 0.12 }
+  it('full profit needs both short strikes to hold; the odds add up to 1', () => {
+    const a = ironCondorAnalysis({ contracts: 10, commission: 0, a: put, b: call })
+    expect(a.credit).toBe(0.7)
+    expect(a.pFull).toBeCloseTo(0.65, 10)
+    expect(a.pMax).toBeCloseTo(0.22, 10); expect(a.pMid).toBeCloseTo(0.13, 10)
+    expect(a.pFull + a.pMid + a.pMax).toBeCloseTo(1, 10)
+  })
+  it('max profit is the whole credit; max loss is the wider side less the credit, on one side only', () => {
+    const a = ironCondorAnalysis({ contracts: 10, commission: 5, a: put, b: call })
+    expect(a.maxProfit).toBe(695)                            // 0.70 x 1000 less 5
+    expect(a.maxLoss).toBe(-1305)                            // (0.70 - 2) x 1000 less 5
+    const wide = ironCondorAnalysis({ contracts: 1, commission: 0, a: put, b: { ...call, longStrike: 94.5 } })
+    expect(wide.maxLoss).toBe(-430)                          // call side is 5 wide: (0.70 - 5) x 100
+  })
+  it('expected value weights each outcome by its odds', () => {
+    const a = ironCondorAnalysis({ contracts: 10, commission: 0, a: put, b: call })
+    expect(a.expected).toBeCloseTo(0.65 * 700 + 0.05 * -300 + 0.10 * -1300 + 0.08 * -300 + 0.12 * -1300, 1)
+  })
+  it('P/L now is the credit less the cost to close all four legs', () => {
+    const a = ironCondorAnalysis({ contracts: 10, commission: 0, a: { ...put, shortClose: 0.5, longClose: 0.2 }, b: { ...call, shortClose: 0.4, longClose: 0.2 } })
+    expect(a.plNow).toBe(200)                                // close costs (0.5 - 0.2) + (0.4 - 0.2) = 0.50, so (0.70 - 0.50) x 1000
+    expect(a.captured).toBeCloseTo(0.2857, 3)
+    expect(ironCondorAnalysis({ contracts: 1, commission: 0, a: put, b: call }).plNow).toBeNull()
   })
 })

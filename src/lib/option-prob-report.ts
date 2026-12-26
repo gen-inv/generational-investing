@@ -2,23 +2,23 @@
 // The nightly GitHub Action fetches daily closes (Massive) and posts them here; the maths (implied volatility, delta) is done on the
 // site with src/lib/option-prob.ts so there is one tested copy of it. One row per open trade per day is kept in option_snapshots.
 import {
-  contractTicker, daysBetween, legGreeks, bsPrice, deltaAt, spreadIsCall, historyStats, shortOptionAnalysis, creditSpreadAnalysis, coveredCallWithBasis, callIntent, NEAR_MONEY_DELTA,
+  contractTicker, daysBetween, legGreeks, bsPrice, deltaAt, spreadIsCall, historyStats, shortOptionAnalysis, creditSpreadAnalysis, ironCondorAnalysis, coveredCallWithBasis, callIntent, NEAR_MONEY_DELTA,
   RISK_FREE, HISTORY_MIN_LOSERS, type HistoryStat,
 } from './option-prob'
 import { loadRealizedSells } from './stock-pl'
 import { costBasisPerShare } from './cost-basis'
 
-export const SUPPORTED = ['SELLING_PUT', 'SELLING_PUT_WHEEL', 'SELLING_PUT_LONG_TERM', 'COVERED_CALL', 'CREDIT_SPREAD']
+export const SUPPORTED = ['SELLING_PUT', 'SELLING_PUT_WHEEL', 'SELLING_PUT_LONG_TERM', 'COVERED_CALL', 'CREDIT_SPREAD', 'IRON_CONDOR']
 export const STALE_AFTER_DAYS = 4      // a snapshot older than this is flagged as stale on the report
 export const TOO_OLD_DAYS = 10         // prices older than this are not used at all
 export interface Bar { d: string; c: number }
-export interface Leg { role: 'short' | 'long'; isCall: boolean; strike: number; contract: string }
-export interface Target { id: number; userId: number; ticker: string; strategy: string; expiration: string; contracts: number; premium: number; premium2: number | null; commission: number; legs: Leg[] }
+export interface Leg { role: 'short' | 'long' | 'short2' | 'long2'; isCall: boolean; strike: number; contract: string }
+export interface Target { id: number; userId: number; ticker: string; strategy: string; expiration: string; contracts: number; premium: number; premium2: number | null; premium3: number | null; premium4: number | null; commission: number; legs: Leg[] }
 
 const num = (v: any): number | null => (v === null || v === undefined || v === '' || !Number.isFinite(Number(v)) ? null : Number(v))
 const ISO = /^\d{4}-\d{2}-\d{2}$/
 
-// an open_trades row -> what has to be priced; null for anything this report does not cover (iron condors, long options, bad rows)
+// an open_trades row -> what has to be priced; null for anything this report does not cover (long options, bad rows)
 export function targetFromRow(r: any): Target | null {
   const st = String((r && r.strategy_type) || '')
   if (!SUPPORTED.includes(st)) return null
@@ -28,7 +28,7 @@ export function targetFromRow(r: any): Target | null {
   const contracts = num(r.quantity)
   const premium = num(r.premium)
   if (!ticker || !ISO.test(expiration) || k1 === null || k1 <= 0 || contracts === null || contracts <= 0 || premium === null) return null
-  const base = { id: Number(r.id), userId: Number(r.user_id), ticker, strategy: st, expiration, contracts, premium, premium2: null as number | null, commission: num(r.commission) ?? 0 }
+  const base = { id: Number(r.id), userId: Number(r.user_id), ticker, strategy: st, expiration, contracts, premium, premium2: null as number | null, premium3: null as number | null, premium4: null as number | null, commission: num(r.commission) ?? 0 }
   if (st === 'CREDIT_SPREAD') {
     const k2 = num(r.strike_price_2) ?? num(r.long_strike)
     const p2 = num(r.premium_2)
@@ -39,11 +39,26 @@ export function targetFromRow(r: any): Target | null {
       { role: 'long', isCall, strike: k2, contract: contractTicker(ticker, expiration, isCall, k2) },
     ] }
   }
+  if (st === 'IRON_CONDOR') {
+    // stored as two pairs, each short then long: (strike 1, 2) and (strike 3, 4); which side comes first varies, so call or put is worked out from the strikes
+    const k2 = num(r.strike_price_2), k3 = num(r.strike_price_3), k4 = num(r.strike_price_4)
+    const p2 = num(r.premium_2), p3 = num(r.premium_3), p4 = num(r.premium_4)
+    if (k2 === null || k3 === null || k4 === null || p2 === null || p3 === null || p4 === null) return null
+    if (k2 <= 0 || k3 <= 0 || k4 <= 0 || k1 === k2 || k3 === k4) return null
+    const cA = spreadIsCall(k1, k2), cB = spreadIsCall(k3, k4)
+    if (cA === cB) return null       // a condor has one put side and one call side
+    return { ...base, premium2: p2, premium3: p3, premium4: p4, legs: [
+      { role: 'short', isCall: cA, strike: k1, contract: contractTicker(ticker, expiration, cA, k1) },
+      { role: 'long', isCall: cA, strike: k2, contract: contractTicker(ticker, expiration, cA, k2) },
+      { role: 'short2', isCall: cB, strike: k3, contract: contractTicker(ticker, expiration, cB, k3) },
+      { role: 'long2', isCall: cB, strike: k4, contract: contractTicker(ticker, expiration, cB, k4) },
+    ] }
+  }
   const isCall = st === 'COVERED_CALL'
   return { ...base, legs: [{ role: 'short', isCall, strike: k1, contract: contractTicker(ticker, expiration, isCall, k1) }] }
 }
 
-const TARGET_COLUMNS = 'id, user_id, ticker, strategy_type, strike_price, strike_price_2, short_strike, long_strike, premium, premium_2, quantity, expiration_date, commission'
+const TARGET_COLUMNS = 'id, user_id, ticker, strategy_type, strike_price, strike_price_2, strike_price_3, strike_price_4, short_strike, long_strike, premium, premium_2, premium_3, premium_4, quantity, expiration_date, commission'
 
 // what the GitHub Action needs to price: every open trade not yet past expiry, all users
 export async function listSnapshotTargets(db: any, today: string) {
@@ -60,16 +75,17 @@ export async function listSnapshotTargets(db: any, today: string) {
 }
 
 // the latest day on which the stock and every leg all have a close
-export function pickSnapshot(stock: Bar[], short: Bar[], long: Bar[] | null, today: string):
-  { date: string; S: number; shortClose: number; longClose: number | null } | { error: string } {
+export function pickSnapshot(stock: Bar[], short: Bar[], long: Bar[] | null, today: string, more?: { short2: Bar[]; long2: Bar[] }):
+  { date: string; S: number; shortClose: number; longClose: number | null; short2Close?: number; long2Close?: number } | { error: string } {
   const sm = new Map(stock.map((b) => [b.d, b.c]))
   const lm = long ? new Map(long.map((b) => [b.d, b.c])) : null
-  const days = short.map((b) => b.d).filter((d) => sm.has(d) && (!lm || lm.has(d))).sort().reverse()
+  const m2 = more ? [new Map(more.short2.map((b) => [b.d, b.c])), new Map(more.long2.map((b) => [b.d, b.c]))] : null
+  const days = short.map((b) => b.d).filter((d) => sm.has(d) && (!lm || lm.has(d)) && (!m2 || (m2[0].has(d) && m2[1].has(d)))).sort().reverse()
   if (!days.length) return { error: 'no day where the stock and every leg all have a closing price' }
   const date = days[0]
   const age = daysBetween(date, today)
   if (Number.isFinite(age) && age > TOO_OLD_DAYS) return { error: 'latest prices are ' + age + ' days old (' + date + ')' }
-  return { date, S: sm.get(date) as number, shortClose: short.find((b) => b.d === date)!.c, longClose: lm ? (lm.get(date) as number) : null }
+  return { date, S: sm.get(date) as number, shortClose: short.find((b) => b.d === date)!.c, longClose: lm ? (lm.get(date) as number) : null, ...(m2 ? { short2Close: m2[0].get(date) as number, long2Close: m2[1].get(date) as number } : {}) }
 }
 
 // one leg: volatility and delta from its close. An option trading at (or under) its intrinsic value has no solvable volatility: if it is
@@ -81,8 +97,8 @@ function legNumbers(leg: Leg, close: number, S: number, T: number): { iv: number
   return intrinsic > 0 ? { iv: null, absDelta: 1 } : null
 }
 
-export function computeSnapshot(t: Target, pick: { date: string; S: number; shortClose: number; longClose: number | null }):
-  { date: string; stock_close: number; short_close: number; long_close: number | null; short_iv: number | null; short_delta: number; long_iv: number | null; long_delta: number | null; dte: number } | { error: string } {
+export function computeSnapshot(t: Target, pick: { date: string; S: number; shortClose: number; longClose: number | null; short2Close?: number; long2Close?: number }):
+  { date: string; stock_close: number; short_close: number; long_close: number | null; short_iv: number | null; short_delta: number; long_iv: number | null; long_delta: number | null; short2_close: number | null; long2_close: number | null; short2_iv: number | null; short2_delta: number | null; long2_iv: number | null; long2_delta: number | null; dte: number } | { error: string } {
   const days = daysBetween(pick.date, t.expiration)
   if (!(days > 0)) return { error: 'expired by ' + pick.date }
   const T = days / 365
@@ -93,7 +109,15 @@ export function computeSnapshot(t: Target, pick: { date: string; S: number; shor
     l = legNumbers(t.legs[1], pick.longClose as number, pick.S, T)
     if (!l) return { error: 'could not work out volatility for the long leg (price ' + pick.longClose + ')' }
   }
-  return { date: pick.date, stock_close: pick.S, short_close: pick.shortClose, long_close: pick.longClose, short_iv: s.iv, short_delta: s.absDelta, long_iv: l ? l.iv : null, long_delta: l ? l.absDelta : null, dte: days }
+  let s2: { iv: number | null; absDelta: number } | null = null, l2: { iv: number | null; absDelta: number } | null = null
+  if (t.legs[3]) {
+    s2 = legNumbers(t.legs[2], pick.short2Close as number, pick.S, T)
+    if (!s2) return { error: 'could not work out volatility for the second short leg (price ' + pick.short2Close + ')' }
+    l2 = legNumbers(t.legs[3], pick.long2Close as number, pick.S, T)
+    if (!l2) return { error: 'could not work out volatility for the second long leg (price ' + pick.long2Close + ')' }
+  }
+  return { date: pick.date, stock_close: pick.S, short_close: pick.shortClose, long_close: pick.longClose, short_iv: s.iv, short_delta: s.absDelta, long_iv: l ? l.iv : null, long_delta: l ? l.absDelta : null,
+    short2_close: s2 ? (pick.short2Close as number) : null, long2_close: l2 ? (pick.long2Close as number) : null, short2_iv: s2 ? s2.iv : null, short2_delta: s2 ? s2.absDelta : null, long2_iv: l2 ? l2.iv : null, long2_delta: l2 ? l2.absDelta : null, dte: days }
 }
 
 const cleanBars = (x: any): Bar[] => (Array.isArray(x) ? x : []).map((b: any) => ({ d: String((b && b.d) || '').slice(0, 10), c: Number(b && b.c) })).filter((b) => ISO.test(b.d) && Number.isFinite(b.c) && b.c > 0)
@@ -110,7 +134,7 @@ export async function storeSnapshots(db: any, items: any[], today: string) {
     let error: string | null = typeof it.error === 'string' && it.error ? it.error.slice(0, 200) : null
     let calc: any = null
     if (!error) {
-      const pick = pickSnapshot(cleanBars(it.stock), cleanBars(it.short), t.legs[1] ? cleanBars(it.long) : null, today)
+      const pick = pickSnapshot(cleanBars(it.stock), cleanBars(it.short), t.legs[1] ? cleanBars(it.long) : null, today, t.legs[3] ? { short2: cleanBars(it.short2), long2: cleanBars(it.long2) } : undefined)
       if ('error' in pick) error = pick.error
       else {
         const c = computeSnapshot(t, pick)
@@ -119,11 +143,11 @@ export async function storeSnapshots(db: any, items: any[], today: string) {
     }
     if (calc) {
       await db.prepare(
-        'INSERT INTO option_snapshots (option_trade_id, snap_date, user_id, ticker, stock_close, short_close, long_close, short_iv, short_delta, long_iv, long_delta, dte, error) ' +
-        'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL) ' +
+        'INSERT INTO option_snapshots (option_trade_id, snap_date, user_id, ticker, stock_close, short_close, long_close, short_iv, short_delta, long_iv, long_delta, dte, short2_close, long2_close, short2_iv, short2_delta, long2_iv, long2_delta, error) ' +
+        'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL) ' +
         'ON CONFLICT(option_trade_id, snap_date) DO UPDATE SET stock_close = excluded.stock_close, short_close = excluded.short_close, long_close = excluded.long_close, ' +
-        'short_iv = excluded.short_iv, short_delta = excluded.short_delta, long_iv = excluded.long_iv, long_delta = excluded.long_delta, dte = excluded.dte, error = NULL, created_at = CURRENT_TIMESTAMP'
-      ).bind(t.id, calc.date, t.userId, t.ticker, calc.stock_close, calc.short_close, calc.long_close, calc.short_iv, calc.short_delta, calc.long_iv, calc.long_delta, calc.dte).run()
+        'short_iv = excluded.short_iv, short_delta = excluded.short_delta, long_iv = excluded.long_iv, long_delta = excluded.long_delta, dte = excluded.dte, short2_close = excluded.short2_close, long2_close = excluded.long2_close, short2_iv = excluded.short2_iv, short2_delta = excluded.short2_delta, long2_iv = excluded.long2_iv, long2_delta = excluded.long2_delta, error = NULL, created_at = CURRENT_TIMESTAMP'
+      ).bind(t.id, calc.date, t.userId, t.ticker, calc.stock_close, calc.short_close, calc.long_close, calc.short_iv, calc.short_delta, calc.long_iv, calc.long_delta, calc.dte, calc.short2_close, calc.long2_close, calc.short2_iv, calc.short2_delta, calc.long2_iv, calc.long2_delta).run()
       stored++
     } else {
       // never overwrite a good row from the same day with an error
@@ -174,8 +198,8 @@ export async function buildOptionProbReport(deps: { db: any; researchDb?: any; u
   const px = deps.px || {}
   const warnings: string[] = []
   const open = await rows(db, [
-    ['SELECT ot.id, ot.user_id, ot.ticker, ot.strategy_type, ot.strike_price, ot.strike_price_2, ot.short_strike, ot.long_strike, ot.premium, ot.premium_2, ot.quantity, ot.expiration_date, ot.commission, ot.account_id AS account_id, a.account_name AS account_name FROM option_trades ot LEFT JOIN accounts a ON a.id = ot.account_id WHERE ot.user_id = ? AND ot.is_open = 1 ORDER BY ot.expiration_date, ot.ticker', [userId]],
-    ['SELECT id, user_id, ticker, strategy_type, strike_price, strike_price_2, short_strike, long_strike, premium, premium_2, quantity, expiration_date, commission FROM option_trades WHERE user_id = ? AND is_open = 1 ORDER BY expiration_date, ticker', [userId]],
+    ['SELECT ot.id, ot.user_id, ot.ticker, ot.strategy_type, ot.strike_price, ot.strike_price_2, ot.strike_price_3, ot.strike_price_4, ot.short_strike, ot.long_strike, ot.premium, ot.premium_2, ot.premium_3, ot.premium_4, ot.quantity, ot.expiration_date, ot.commission, ot.account_id AS account_id, a.account_name AS account_name FROM option_trades ot LEFT JOIN accounts a ON a.id = ot.account_id WHERE ot.user_id = ? AND ot.is_open = 1 ORDER BY ot.expiration_date, ot.ticker', [userId]],
+    ['SELECT id, user_id, ticker, strategy_type, strike_price, strike_price_2, strike_price_3, strike_price_4, short_strike, long_strike, premium, premium_2, premium_3, premium_4, quantity, expiration_date, commission FROM option_trades WHERE user_id = ? AND is_open = 1 ORDER BY expiration_date, ticker', [userId]],
   ], warnings, 'Open option trades')
   const since = new Date(new Date(today + 'T00:00:00Z').getTime() - 30 * 86400000).toISOString().slice(0, 10)
   const snaps = await rows(db, [['SELECT * FROM option_snapshots WHERE user_id = ? AND snap_date >= ? ORDER BY snap_date DESC, created_at DESC', [userId, since]]], warnings, 'The nightly price snapshots')
@@ -241,14 +265,18 @@ export async function buildOptionProbReport(deps: { db: any; researchDb?: any; u
   for (const r of open) {
     const t = targetFromRow(r)
     if (!t) { skipped.push({ id: Number(r.id), ticker: String(r.ticker), strategy: String(r.strategy_type) }); continue }
-    const spread = t.legs.length === 2
-    const group = historyGroup(t.strategy) as 'PUT' | 'CC' | 'SPREAD'
+    const condor = t.legs.length === 4
+    const spread = t.legs.length === 2 || condor
+    const group = (condor ? 'SPREAD' : historyGroup(t.strategy)) as 'PUT' | 'CC' | 'SPREAD'
     const sLeg = t.legs[0], lLeg = t.legs[1] || null
+    const s2Leg = t.legs[2] || null, l2Leg = t.legs[3] || null
     const dte = daysBetween(today, t.expiration)
-    const kind = spread ? (sLeg.isCall ? 'Call credit spread' : 'Put credit spread') : KIND[t.strategy]
+    const kind = condor ? 'Iron condor' : spread ? (sLeg.isCall ? 'Call credit spread' : 'Put credit spread') : KIND[t.strategy]
+    const putSide = condor ? (sLeg.isCall ? [s2Leg!, l2Leg!] : [sLeg, lLeg!]) : null, callSide = condor ? (sLeg.isCall ? [sLeg, lLeg!] : [s2Leg!, l2Leg!]) : null
+    const strikesText = condor ? 'put ' + putSide![0].strike + '/' + putSide![1].strike + ', call ' + callSide![0].strike + '/' + callSide![1].strike : null
     const base: any = {
       id: t.id, ticker: t.ticker, strategy: t.strategy, kind, account: r.account_name || null, expiration: t.expiration, dte, contracts: t.contracts,
-      shortStrike: sLeg.strike, longStrike: lLeg ? lLeg.strike : null, premium: money(spread ? t.premium - (t.premium2 as number) : t.premium), spread,
+      shortStrike: sLeg.strike, longStrike: lLeg ? lLeg.strike : null, strikesText, condor, premium: money(condor ? (t.premium - (t.premium2 as number)) + ((t.premium3 as number) - (t.premium4 as number)) : spread ? t.premium - (t.premium2 as number) : t.premium), spread,
       history: { group, ...history[group], enough: history[group].losers >= HISTORY_MIN_LOSERS },
     }
     const snap = good.get(t.id)
@@ -264,6 +292,9 @@ export async function buildOptionProbReport(deps: { db: any; researchDb?: any; u
     const sIv = num(snap.short_iv), lIv = num(snap.long_iv)
     let sDelta = Number(snap.short_delta), lDelta = num(snap.long_delta)
     let sClose: number | null = Number(snap.short_close), lClose: number | null = num(snap.long_close)
+    const s2Iv = num(snap.short2_iv), l2Iv = num(snap.long2_iv)
+    let s2Delta = num(snap.short2_delta), l2Delta = num(snap.long2_delta)
+    let s2Close: number | null = num(snap.short2_close), l2Close: number | null = num(snap.long2_close)
     if (manual) {
       sDelta = sIv ? deltaAt(sLeg.isCall, S, sLeg.strike, T, sIv) : (sLeg.isCall ? S > sLeg.strike : S < sLeg.strike) ? 1 : sDelta
       sClose = sIv && T > 0 ? bsPrice(sLeg.isCall, S, sLeg.strike, T, RISK_FREE, sIv) : Math.max(0, sLeg.isCall ? S - sLeg.strike : sLeg.strike - S)
@@ -271,20 +302,31 @@ export async function buildOptionProbReport(deps: { db: any; researchDb?: any; u
         lDelta = lIv ? deltaAt(lLeg.isCall, S, lLeg.strike, T, lIv) : (lLeg.isCall ? S > lLeg.strike : S < lLeg.strike) ? 1 : lDelta
         lClose = lIv && T > 0 ? bsPrice(lLeg.isCall, S, lLeg.strike, T, RISK_FREE, lIv) : Math.max(0, lLeg.isCall ? S - lLeg.strike : lLeg.strike - S)
       }
+      if (condor) {
+        s2Delta = s2Iv ? deltaAt(s2Leg!.isCall, S, s2Leg!.strike, T, s2Iv) : (s2Leg!.isCall ? S > s2Leg!.strike : S < s2Leg!.strike) ? 1 : s2Delta
+        s2Close = s2Iv && T > 0 ? bsPrice(s2Leg!.isCall, S, s2Leg!.strike, T, RISK_FREE, s2Iv) : Math.max(0, s2Leg!.isCall ? S - s2Leg!.strike : s2Leg!.strike - S)
+        l2Delta = l2Iv ? deltaAt(l2Leg!.isCall, S, l2Leg!.strike, T, l2Iv) : (l2Leg!.isCall ? S > l2Leg!.strike : S < l2Leg!.strike) ? 1 : l2Delta
+        l2Close = l2Iv && T > 0 ? bsPrice(l2Leg!.isCall, S, l2Leg!.strike, T, RISK_FREE, l2Iv) : Math.max(0, l2Leg!.isCall ? S - l2Leg!.strike : l2Leg!.strike - S)
+      }
     }
     const own = t.strategy === 'COVERED_CALL' ? basisFor(t.ticker, r.account_id) : null
     const sticker = stickers.get(t.ticker) ?? null
     const intent = own ? callIntent(own.strategy, sLeg.strike, sticker) : null
     const cc: any = own ? coveredCallWithBasis({ contracts: t.contracts, premium: t.premium, commission: t.commission, strike: sLeg.strike, basis: own.basis, absDelta: sDelta, currentClose: sClose, assignmentIntended: intent!.assignmentIntended }) : null
-    const a: any = cc ? { ...cc, expectedModel: cc.expected, profitIfWorthless: cc.keepResult, resultIfItmModel: cc.calledResult, expectedHistory: null, probWorthless: cc.probProfit } : spread
+    const a: any = cc ? { ...cc, expectedModel: cc.expected, profitIfWorthless: cc.keepResult, resultIfItmModel: cc.calledResult, expectedHistory: null, probWorthless: cc.probProfit } : condor
+      ? ironCondorAnalysis({ contracts: t.contracts, commission: t.commission,
+          a: { shortStrike: sLeg.strike, longStrike: (lLeg as Leg).strike, shortPremium: t.premium, longPremium: t.premium2 as number, absDeltaShort: sDelta, absDeltaLong: lDelta as number, shortClose: sClose, longClose: lClose },
+          b: { shortStrike: (s2Leg as Leg).strike, longStrike: (l2Leg as Leg).strike, shortPremium: t.premium3 as number, longPremium: t.premium4 as number, absDeltaShort: s2Delta as number, absDeltaLong: l2Delta as number, shortClose: s2Close, longClose: l2Close } })
+      : spread
       ? creditSpreadAnalysis({ contracts: t.contracts, shortPremium: t.premium, longPremium: t.premium2 as number, shortStrike: sLeg.strike, longStrike: (lLeg as Leg).strike, commission: t.commission, absDeltaShort: sDelta, absDeltaLong: lDelta as number, shortClose: sClose, longClose: lClose })
       : shortOptionAnalysis({ isCall: sLeg.isCall, contracts: t.contracts, premium: t.premium, commission: t.commission, S, K: sLeg.strike, T, iv: sIv, absDelta: sDelta, currentClose: sClose, history: history[group] })
-    const itm = sLeg.isCall ? S > sLeg.strike : S < sLeg.strike
+    const itm = (sLeg.isCall ? S > sLeg.strike : S < sLeg.strike) || (condor && (s2Leg!.isCall ? S > s2Leg!.strike : S < s2Leg!.strike))
     const age = daysBetween(String(snap.snap_date), today)
     const flags: { key: string; level: string; text: string }[] = []
     if (dte < 0) flags.push({ key: 'expired', level: 'warn', text: 'Past its expiration date but still open: close it or record the assignment' })
     else if (dte <= 21) flags.push({ key: 'dte21', level: 'info', text: dte + ' days left: inside the 21-day mark, when gamma risk rises' })
     if (itm && cc && cc.assignmentWins) flags.push({ key: 'assign', level: 'info', text: 'In the money at ' + S.toFixed(2) + ': expect to be called away at ' + sLeg.strike + ', about ' + money(cc.calledResult) + ' with the premium (your cost ' + own!.basis.toFixed(2) + ')' })
+    else if (itm && condor) flags.push({ key: 'itm', level: 'warn', text: 'Stock at ' + S.toFixed(2) + ' is past a short strike (put ' + putSide![0].strike + ', call ' + callSide![0].strike + ')' })
     else if (itm) flags.push({ key: 'itm', level: 'warn', text: 'In the money at ' + S.toFixed(2) + ' against the ' + sLeg.strike + ' strike' })
     if (cc && intent!.assignmentIntended && !cc.assignmentWins) flags.push({ key: 'assignloss', level: 'warn', text: 'Being called away at ' + sLeg.strike + ' is below your cost of ' + own!.basis.toFixed(2) + ': it locks in ' + money(cc.calledResult) + ' with the premium' })
     // a Stockpiling call is not meant to be assigned, unless the strike is at or near your target price

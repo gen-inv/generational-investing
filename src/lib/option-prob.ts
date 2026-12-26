@@ -185,3 +185,33 @@ export function creditSpreadAnalysis(a: CreditSpreadInput) {
   }
   return { credit: r2(credit), width, pFull, pMid, pMax, maxProfit, maxLoss, midResult, expected, plNow, captured, isCall: spreadIsCall(a.shortStrike, a.longStrike) }
 }
+
+// Iron condor = a put credit spread and a call credit spread on the same stock and expiry. Each side is read like a credit spread; the stock can only
+// finish past one side, so the odds add: full profit = 1 - |delta short put| - |delta short call|, and a loss on a side comes with the other side kept.
+export interface CondorSide { shortStrike: number; longStrike: number; shortPremium: number; longPremium: number; absDeltaShort: number; absDeltaLong: number; shortClose?: number | null; longClose?: number | null }
+export interface IronCondorInput { contracts: number; commission: number; a: CondorSide; b: CondorSide; closeCommissionEstimate?: number }
+export function ironCondorAnalysis(x: IronCondorInput) {
+  const c = Math.max(0, Math.trunc(num(x.contracts)))
+  const comm = num(x.commission)
+  const sides = [x.a, x.b]
+  const creditOf = (s: CondorSide) => s.shortPremium - s.longPremium
+  const credit = creditOf(x.a) + creditOf(x.b)
+  const pShort = sides.map((s) => Math.min(1, Math.max(0, s.absDeltaShort)))
+  const pFull = Math.max(0, 1 - pShort[0] - pShort[1])
+  const pMaxSide = sides.map((s, i) => Math.min(pShort[i], Math.max(0, s.absDeltaLong)))
+  const pMidSide = sides.map((_, i) => Math.max(0, pShort[i] - pMaxSide[i]))
+  const widths = sides.map((s) => Math.abs(s.shortStrike - s.longStrike))
+  const result = (loss: number) => r2((credit - loss) * CONTRACT * c - comm)
+  const maxProfit = result(0)
+  const maxLoss = result(Math.max(widths[0], widths[1]))
+  let expected = pFull * maxProfit
+  sides.forEach((_, i) => { expected += pMidSide[i] * result(widths[i] / 2) + pMaxSide[i] * result(widths[i]) })
+  const pMid = pMidSide[0] + pMidSide[1], pMax = pMaxSide[0] + pMaxSide[1]
+  let plNow: number | null = null, captured: number | null = null
+  if (sides.every((s) => s.shortClose != null && s.longClose != null)) {
+    const costToClose = sides.reduce((t, s) => t + ((s.shortClose as number) - (s.longClose as number)), 0)
+    plNow = r2((credit - costToClose) * CONTRACT * c - comm - num(x.closeCommissionEstimate))
+    captured = credit > 0 ? (credit - costToClose) / credit : null
+  }
+  return { credit: r2(credit), widths, pFull, pMid, pMax, pMidSide, pMaxSide, maxProfit, maxLoss, expected: r2(expected), plNow, captured }
+}
